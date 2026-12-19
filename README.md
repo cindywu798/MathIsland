@@ -44,4 +44,12 @@
 
 1. 克隆本仓库并用 Xcode 15+ 打开 `MathIsland.xcodeproj`。
 2. 在 **Signing & Capabilities** 中确认你的 Apple Developer Team。
-3. 选择 iPhone / iPad 模拟器运行，或选择 **Any iOS Device (arm64)** 点击 **Product → Archive** 上传 TestFlight。
+3. 选择 iPhone / iPad 模拟器运行，或选择 **Any iOS Device (arm64)** 点击 **Product → Archive** 上传 TestFlight / App Store。
+
+## App Store 正式上架资料包
+
+- **完整提交文案与审核指南**：[`AppStoreAssets/APP_STORE_METADATA.md`](AppStoreAssets/APP_STORE_METADATA.md)
+- **Apple 2026 规范截图**（iPhone 6.3" `1206×2622`、iPhone 6.9" `1320×2868`、iPad 13" `2064×2752`）：[`AppStoreAssets/Screenshots/`](AppStoreAssets/Screenshots/)
+- **在线隐私政策页**：https://cindywu798.github.io/MathIsland/privacy.html
+- **在线技术支持页**：https://cindywu798.github.io/MathIsland/support.html
+
