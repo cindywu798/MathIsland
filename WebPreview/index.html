@@ -1,0 +1,1685 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>数趣岛 · 小学 1–6 年级数学大冒险 (iOS 交互预览)</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
+    body {
+      background: var(--background, #f1f5f9);
+      color: #1e293b;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Rounded Mplus 1c", sans-serif;
+    }
+    .chunky-btn {
+      transition: transform 0.08s ease, box-shadow 0.08s ease;
+    }
+    .chunky-btn:active:not(:disabled) {
+      transform: translateY(3px);
+    }
+    @keyframes foxFloat {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-5px); }
+    }
+    .fox-float { animation: foxFloat 2.4s ease-in-out infinite; }
+    @keyframes pulseRing {
+      0% { transform: scale(0.95); opacity: 0.7; }
+      50% { transform: scale(1.08); opacity: 0.25; }
+      100% { transform: scale(0.95); opacity: 0.7; }
+    }
+    .pulse-ring { animation: pulseRing 2s ease-in-out infinite; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-start py-3 px-2 sm:py-6">
+
+  <!-- App Shell (iPhone-proportioned responsive container) -->
+  <div id="appShell" class="w-full max-w-[430px] bg-[#F5F8FC] rounded-[34px] border-4 border-slate-800/90 shadow-2xl overflow-hidden flex flex-col" style="height: min(840px, calc(100vh - 24px)); min-height: 620px;">
+    <!-- iOS Dynamic Island Header Strip -->
+    <div class="bg-white/95 pt-2 pb-1 px-5 flex items-center justify-between text-xs font-bold text-slate-700 select-none shrink-0">
+      <span id="clockLabel">9:41</span>
+      <div class="w-24 h-5 bg-slate-900 rounded-full flex items-center justify-end pr-2">
+        <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+      </div>
+      <div class="flex items-center gap-1.5 text-[11px]">
+        <span>5G</span>
+        <span class="px-1 py-0.5 rounded bg-slate-900 text-white text-[10px] leading-none">100</span>
+      </div>
+    </div>
+
+    <!-- Main Dynamic Screen -->
+    <div id="screenRoot" class="flex-1 overflow-hidden flex flex-col relative bg-[#F5F8FC]"></div>
+
+    <!-- Bottom iOS Tab Bar -->
+    <nav id="tabBar" class="bg-white border-t border-slate-200 px-2 pt-2 pb-3 grid grid-cols-4 gap-1 shrink-0 select-none"></nav>
+  </div>
+
+  <!-- Modal / Overlay Container -->
+  <div id="modalLayer" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-3"></div>
+
+<script>
+(() => {
+  // =========================================================
+  // 1. WEB AUDIO SYNTHESIZER (mirrors SoundManager.swift)
+  // =========================================================
+  const Sound = (() => {
+    let ctx = null;
+    function getCtx() {
+      if (!ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) ctx = new AudioCtx();
+      }
+      if (ctx && ctx.state === 'suspended') ctx.resume();
+      return ctx;
+    }
+    function tone(f1, f2, dur, vol = 0.14, delay = 0) {
+      if (!state.soundEnabled) return;
+      const c = getCtx();
+      if (!c) return;
+      const now = c.currentTime + delay;
+      const osc = c.createOscillator();
+      const gain = c.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f1, now);
+      osc.frequency.linearRampToValueAtTime(f2, now + dur);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.connect(gain);
+      gain.connect(c.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    }
+    return {
+      tap: () => tone(480, 660, 0.055, 0.09),
+      correct: (combo = 1) => {
+        const b = 1 + Math.min(Math.max(combo - 1, 0), 6) * 0.06;
+        tone(523 * b, 659 * b, 0.11, 0.13, 0);
+        tone(784 * b, 988 * b, 0.16, 0.14, 0.065);
+      },
+      wrong: () => tone(310, 210, 0.18, 0.12),
+      victory: () => [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, f * 1.01, 0.22, 0.14, i * 0.085)),
+      coin: () => { tone(880, 1320, 0.09, 0.12, 0); tone(1174, 1568, 0.13, 0.12, 0.07); },
+      pet: () => { tone(640, 920, 0.09, 0.12, 0); tone(780, 1120, 0.11, 0.12, 0.08); }
+    };
+  })();
+
+  // =========================================================
+  // 2. CURRICULUM DATA (Grades 1-6, 24 Units, 72 Stages)
+  // =========================================================
+  const GRADES = [
+    {
+      id: 1, title: '一年级', island: '暖阳启蒙岛', summary: '凑十破十 · 钟表 · 元角分',
+      primary: '#58CC02', deep: '#46A302', soft: '#EEFCE3', emoji: '☀️',
+      units: [
+        { topic: 'g1AddSub20', title: '20以内加减与凑十法', sub: '十格阵图解 · 凑十破十', emoji: '➕' },
+        { topic: 'g1ComparePattern', title: '比大小与数列规律', sub: '符号比较 · 规律推理', emoji: '⚖️' },
+        { topic: 'g1Clock', title: '认识钟表与整半点', sub: '表盘认读 · 整点半点', emoji: '⏰' },
+        { topic: 'g1Money', title: '元角分与趣味购物', sub: '单位换算 · 找零实战', emoji: '🪙' }
+      ]
+    },
+    {
+      id: 2, title: '二年级', island: '蜂蜜乘法岛', summary: '百内加减 · 九九乘除 · 单位',
+      primary: '#FF9600', deep: '#D97700', soft: '#FFF5E1', emoji: '🍯',
+      units: [
+        { topic: 'g2AddSub100', title: '100以内进退位加减', sub: '心算进位 · 退位连算', emoji: '🔢' },
+        { topic: 'g2Multiply99', title: '九九乘法大闯关', sub: '点阵理解 · 口诀反填', emoji: '✖️' },
+        { topic: 'g2Division', title: '表内除法与余数', sub: '平均分配 · 余数奥秘', emoji: '➗' },
+        { topic: 'g2MeasureTime', title: '长度与时间换算', sub: '米厘米 · 时分秒换算', emoji: '📏' }
+      ]
+    },
+    {
+      id: 3, title: '三年级', island: '蔚蓝思维岛', summary: '多位数乘除 · 分数 · 周长面积',
+      primary: '#1CB0F6', deep: '#1289C8', soft: '#E6F7FF', emoji: '🌊',
+      units: [
+        { topic: 'g3MultiMulDiv', title: '多位数乘除与巧算', sub: '竖式口算 · 凑整提速', emoji: '⚡' },
+        { topic: 'g3FractionIntro', title: '分数的初步认识', sub: '披萨图解 · 同分母运算', emoji: '🍕' },
+        { topic: 'g3PerimeterArea', title: '长方形与正方形', sub: '几何标尺 · 周长与面积', emoji: '📐' },
+        { topic: 'g3WordProblems', title: '和差倍与生活应用', sub: '归一思维 · 年龄与植树', emoji: '💡' }
+      ]
+    },
+    {
+      id: 4, title: '四年级', island: '琥珀逻辑岛', summary: '混合巧算 · 小数 · 三角形 · 鸡兔同笼',
+      primary: '#F57C00', deep: '#C65D00', soft: '#FFF0E0', emoji: '⚙️',
+      units: [
+        { topic: 'g4MixedOps', title: '四则混合与运算律', sub: '脱式顺序 · 乘法分配律', emoji: '🧮' },
+        { topic: 'g4Decimals', title: '小数的意义与加减', sub: '小数位值 · 小数点移动', emoji: '🔹' },
+        { topic: 'g4TrianglesAngles', title: '三角形与角的度量', sub: '内角和180° · 图形分类', emoji: '🔺' },
+        { topic: 'g4ClassicThinking', title: '行程与鸡兔同笼', sub: '路程速度 · 假设法破题', emoji: '🐰' }
+      ]
+    },
+    {
+      id: 5, title: '五年级', island: '紫晶星轨岛', summary: '小数乘除 · 因数倍数 · 简易方程',
+      primary: '#8E5BFF', deep: '#6A38D9', soft: '#F3ECFF', emoji: '✨',
+      units: [
+        { topic: 'g5DecimalMulDiv', title: '小数乘除法精算', sub: '小数定位 · 积商规律', emoji: '💫' },
+        { topic: 'g5FactorsPrimes', title: '因数倍数与质数', sub: '公因数 · 最小公倍数', emoji: '🧩' },
+        { topic: 'g5FractionOps', title: '异分母分数运算', sub: '通分约分 · 分数加减', emoji: '🥧' },
+        { topic: 'g5EquationPoly', title: '简易方程与多边形', sub: '天平解方程 · 梯形面积', emoji: '⚖️' }
+      ]
+    },
+    {
+      id: 6, title: '六年级', island: '银河大师岛', summary: '比和比例 · 百分数 · 圆与圆柱',
+      primary: '#3D5AFE', deep: '#263CC8', soft: '#EBF0FF', emoji: '🌌',
+      units: [
+        { topic: 'g6FractionRatio', title: '分数乘除与比和比例', sub: '最简整数比 · 按比分配', emoji: '🎯' },
+        { topic: 'g6PercentDiscount', title: '百分数与折扣利润', sub: '折率计算 · 增长百分比', emoji: '🏷️' },
+        { topic: 'g6CircleGeo', title: '圆的周长与面积', sub: '半径直径 · π=3.14', emoji: '⭕' },
+        { topic: 'g6SolidMaster', title: '圆柱圆锥与压轴思维', sub: '体积公式 · 工程与浓度', emoji: '🧊' }
+      ]
+    }
+  ];
+
+  // Expand each unit into 3 progressive stages
+  GRADES.forEach(g => {
+    g.units.forEach((u, idx) => {
+      u.order = idx + 1;
+      u.grade = g.id;
+      u.stages = [
+        { id: `${u.topic}_s1`, topic: u.topic, unitTitle: u.title, grade: g.id, tier: 1, title: '基础探索', count: 5, coins: 20, xp: 30, boss: false },
+        { id: `${u.topic}_s2`, topic: u.topic, unitTitle: u.title, grade: g.id, tier: 2, title: '进阶挑战', count: 6, coins: 30, xp: 45, boss: false },
+        { id: `${u.topic}_s3`, topic: u.topic, unitTitle: u.title, grade: g.id, tier: 3, title: 'Boss 试炼', count: 8, coins: 50, xp: 75, boss: true }
+      ];
+    });
+  });
+
+  const PET_STAGES = [
+    { id: 0, title: '奶团小狐', xp: 0, aura: '#FFE8CC', motto: '今天也要和数字做朋友呀！' },
+    { id: 1, title: '探险学徒狐', xp: 150, aura: '#D9F9D4', motto: '带上放大镜，一起破解数学谜题！' },
+    { id: 2, title: '星光魔法狐', xp: 450, aura: '#E5DBFF', motto: '星星和算式都在向我们眨眼呢！' },
+    { id: 3, title: '几何智者狐', xp: 950, aura: '#D4F1FF', motto: '看透数形规律，难题迎刃而解！' },
+    { id: 4, title: '银河数学王', xp: 1800, aura: '#FFF0B8', motto: '全宇宙的数学星海都属于你！' }
+  ];
+
+  const ACCESSORIES = [
+    { id: 'glasses', slot: 'head', title: '学霸圆眼镜', price: 0, emoji: '👓' },
+    { id: 'scarf', slot: 'neck', title: '闪电红围巾', price: 50, emoji: '🧣' },
+    { id: 'scholarCap', slot: 'head', title: '博士学士帽', price: 80, emoji: '🎓' },
+    { id: 'wizardHat', slot: 'head', title: '星光巫师帽', price: 120, emoji: '🧙' },
+    { id: 'starCape', slot: 'neck', title: '星辰魔法披风', price: 150, emoji: '🦸' },
+    { id: 'crown', slot: 'head', title: '黄金小皇冠', price: 220, emoji: '👑' }
+  ];
+
+  // =========================================================
+  // 3. STATE & PERSISTENCE
+  // =========================================================
+  const STORAGE_KEY = 'MathIsland.webPreview.v1';
+  const todayKey = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  function defaultState() {
+    return {
+      nickname: '小小数学家',
+      grade: 1,
+      onboarded: false,
+      xp: 0,
+      coins: 60,
+      hearts: 5,
+      streak: 1,
+      lastStudyDay: '',
+      dailyGoal: 10,
+      dailyLog: {},
+      stageStars: {},
+      totalAnswered: 0,
+      totalCorrect: 0,
+      bestCombo: 0,
+      bestSpeedScore: 0,
+      mistakesCleared: 0,
+      gradeCorrect: {},
+      petMood: 86,
+      berries: 3,
+      ownedAcc: ['glasses'],
+      headAcc: 'glasses',
+      neckAcc: 'none',
+      wrongQuestions: [],
+      soundEnabled: true
+    };
+  }
+
+  let state = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      return saved ? { ...defaultState(), ...saved } : defaultState();
+    } catch { return defaultState(); }
+  })();
+
+  function saveState() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+  }
+
+  let activeTab = 'map';
+  let activeQuiz = null; // { mode, title, questions, idx, input, selected, feedback, showHint, correct, answered, combo, maxCombo, timer, secLeft, summary }
+  let petSpeech = '';
+  let petMoodVisual = 'happy';
+
+  function getGradeObj(id = state.grade) {
+    return GRADES.find(g => g.id === id) || GRADES[0];
+  }
+  function getAllStages(gradeId) {
+    return getGradeObj(gradeId).units.flatMap(u => u.stages);
+  }
+  function isStageUnlocked(stage) {
+    const all = getAllStages(stage.grade);
+    const idx = all.findIndex(s => s.id === stage.id);
+    if (idx <= 0) return true;
+    return (state.stageStars[all[idx - 1].id] || 0) > 0;
+  }
+  function nextStageForGrade(gradeId) {
+    const all = getAllStages(gradeId);
+    return all.find(s => isStageUnlocked(s) && !(state.stageStars[s.id] > 0)) || all[all.length - 1];
+  }
+  function getPetStage() {
+    let cur = PET_STAGES[0];
+    for (const s of PET_STAGES) if (state.xp >= s.xp) cur = s;
+    return cur;
+  }
+
+  // =========================================================
+  // 4. QUESTION GENERATOR (Grades 1-6 + Visual Aids)
+  // =========================================================
+  const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+  const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+  const shuffle = arr => [...arr].sort(() => Math.random() - 0.5);
+  const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) { [a, b] = [b, a % b]; } return Math.max(1, a); };
+  const fmt10 = t => { const w = Math.trunc(t / 10), f = Math.abs(t % 10); return f === 0 ? `${w}` : `${w}.${f}`; };
+  const fmt100 = h => { const w = Math.trunc(h / 100), f = Math.abs(h % 100); if (f === 0) return `${w}`; if (f % 10 === 0) return `${w}.${f / 10}`; return `${w}.${String(f).padStart(2, '0')}`; };
+
+  function intChoices(correct, spread = 4, minVal = 1) {
+    const set = new Set([correct]);
+    let tries = 0;
+    while (set.size < 4 && tries++ < 40) {
+      const c = correct + rand(-spread, spread);
+      if (c >= minVal && c !== correct) set.add(c);
+    }
+    let fb = correct + 1;
+    while (set.size < 4) set.add(fb++);
+    return shuffle([...set]).map(String);
+  }
+
+  function makeQuestion(topic, diff = 1) {
+    switch (topic) {
+      case 'g1AddSub20': {
+        const useSub = diff >= 2 && Math.random() < 0.5;
+        if (!useSub) {
+          const a = rand(6, 9), b = rand(Math.max(2, 11 - a), 9), ans = a + b, need = 10 - a, rem = b - need;
+          const mode = diff === 1 ? 'mc' : 'num';
+          return {
+            grade: 1, topic, badge: '凑十法', prompt: '看十格阵算一算，一共有多少个圆点？',
+            expr: `${a} + ${b} = ?`, mode, options: mode === 'mc' ? intChoices(ans, 4, 10) : [],
+            ans: `${ans}`, hint: `把 ${b} 分成 ${need} 和 ${rem}：先算 ${a} + ${need} = 10，再加 ${rem}！`,
+            exp: `凑十法：${a} + ${need} = 10，10 + ${rem} = ${ans}。`,
+            aid: { type: 'tenFrame', a, b, isSub: false }
+          };
+        } else {
+          const ans = rand(2, 9), b = rand(Math.max(3, 11 - ans), 9), a = ans + b, ones = a - 10;
+          const mode = diff === 3 ? 'num' : (Math.random() < 0.5 ? 'num' : 'mc');
+          return {
+            grade: 1, topic, badge: '破十法', prompt: `划掉 ${b} 个圆点后，还剩多少个？`,
+            expr: `${a} - ${b} = ?`, mode, options: mode === 'mc' ? intChoices(ans, 4, 1) : [],
+            ans: `${ans}`, hint: `破十法：先算 10 - ${b} = ${10 - b}，再加上个位 ${ones}。`,
+            exp: `10 - ${b} = ${10 - b}，${10 - b} + ${ones} = ${ans}。`,
+            aid: { type: 'tenFrame', a, b, isSub: true }
+          };
+        }
+      }
+      case 'g1ComparePattern': {
+        if (Math.random() < 0.55) {
+          const a = rand(4, 12), b = rand(2, 8), L = a + b, R = Math.max(4, L + pick([-2, -1, 0, 1, 2]));
+          const c = rand(2, Math.max(2, R - 2));
+          const rExpr = diff >= 2 ? `${c} + ${R - c}` : `${R}`;
+          const sym = L > R ? '>' : (L < R ? '<' : '=');
+          return {
+            grade: 1, topic, badge: '算式比大小', prompt: '在圆圈里填入正确的大小符号',
+            expr: `${a} + ${b}  ○  ${rExpr}`, mode: 'cmp', options: ['<', '=', '>'], ans: sym,
+            hint: `左边 = ${L}，右边 = ${R}，比一比谁大！`, exp: `因为 ${L} ${sym} ${R}，所以填「${sym}」。`
+          };
+        } else {
+          const step = diff === 1 ? pick([1, 2]) : pick([2, 3, 5]), s = rand(1, 8);
+          const seq = [0, 1, 2, 3, 4].map(i => s + i * step);
+          return {
+            grade: 1, topic, badge: '数列找规律', prompt: '找出规律，括号里应该填几？',
+            expr: `${seq[0]},  ${seq[1]},  ${seq[2]},  ${seq[3]},  ( ? )`, mode: 'mc',
+            options: intChoices(seq[4], step * 2, 1), ans: `${seq[4]}`,
+            hint: `相邻两个数每次都加 ${step} 哦！`, exp: `${seq[3]} + ${step} = ${seq[4]}。`
+          };
+        }
+      }
+      case 'g1Clock': {
+        const h = rand(1, 12), m = diff === 1 ? 0 : pick([0, 30]);
+        const cur = m === 0 ? `${h}时` : `${h}时30分`;
+        const h2 = h === 12 ? 1 : h + 1, h3 = h === 1 ? 12 : h - 1;
+        const pool = shuffle([...new Set([cur, `${h}时`, `${h}时30分`, `${h2}时`, `${h2}时30分`, `${h3}时`])].slice(0, 4));
+        if (!pool.includes(cur)) pool[0] = cur;
+        return {
+          grade: 1, topic, badge: '认识钟表', prompt: '仔细看时针（短红针）和分针（长蓝针），现在是几时？',
+          mode: 'mc', options: shuffle(pool), ans: cur,
+          hint: m === 0 ? '分针指着 12 就是整点，看时针指着哪个数！' : '分针指着 6 就是半点（30分），时针刚过哪个数就是几时半。',
+          exp: `现在表盘显示的时间是 ${cur}。`, aid: { type: 'clock', h, m }
+        };
+      }
+      case 'g1Money': {
+        if (diff === 1 || Math.random() < 0.5) {
+          const y = rand(1, 6), j = rand(1, 9), ans = y * 10 + j;
+          return {
+            grade: 1, topic, badge: '元角分换算', prompt: '人民币单位换算，填出总角数：',
+            expr: `${y}元${j}角 = ( ? )角`, mode: 'num', ans: `${ans}`,
+            hint: `1 元 = 10 角，${y} 元 = ${y * 10} 角。`, exp: `${y * 10} + ${j} = ${ans} 角。`
+          };
+        } else {
+          const item = pick(['彩色铅笔', '橡皮擦', '笔记本', '小尺子']), price = rand(3, 9), paid = pick([10, 20]), ch = paid - price;
+          return {
+            grade: 1, topic, badge: '小小收银员', prompt: `买一件${item}花了 ${price} 元，付了 ${paid} 元，应找回多少元？`,
+            expr: `${paid}元 - ${price}元 = ?`, mode: 'mc', options: intChoices(ch, 4, 1).map(v => `${v}元`), ans: `${ch}元`,
+            hint: '付出的钱减去物品价格就是找回的钱。', exp: `${paid} - ${price} = ${ch} 元。`
+          };
+        }
+      }
+      case 'g2AddSub100': {
+        if (Math.random() < 0.5) {
+          const a = rand(16, 58), b = rand(15, 39), ans = a + b;
+          return {
+            grade: 2, topic, badge: '进位加法', prompt: '算一算两位数加法', expr: `${a} + ${b} = ?`,
+            mode: diff === 1 ? 'mc' : 'num', options: diff === 1 ? intChoices(ans, 10, 20) : [], ans: `${ans}`,
+            hint: `个位 ${a % 10} + ${b % 10} = ${(a % 10) + (b % 10)}，满十进一！`, exp: `${a} + ${b} = ${ans}。`
+          };
+        } else {
+          const b = rand(14, 48), ans = rand(13, 49), a = ans + b;
+          return {
+            grade: 2, topic, badge: '退位减法', prompt: '算一算两位数减法', expr: `${a} - ${b} = ?`,
+            mode: diff === 1 ? 'mc' : 'num', options: diff === 1 ? intChoices(ans, 10, 5) : [], ans: `${ans}`,
+            hint: `个位不够减，向十位借 1 当 10 再减。`, exp: `${a} - ${b} = ${ans}。`
+          };
+        }
+      }
+      case 'g2Multiply99': {
+        const r = rand(2, diff === 1 ? 6 : 9), c = rand(2, diff === 1 ? 6 : 9), p = r * c;
+        return {
+          grade: 2, topic, badge: '乘法点阵', prompt: `每行有 ${c} 颗星星，共有 ${r} 行，一共多少颗？`,
+          expr: `${r} × ${c} = ?`, mode: diff === 1 ? 'mc' : 'num', options: diff === 1 ? intChoices(p, 6, 4) : [], ans: `${p}`,
+          hint: `${r} 个 ${c} 相加，用九九乘法口诀算！`, exp: `${r} × ${c} = ${p}。`,
+          aid: r <= 6 && c <= 7 ? { type: 'grid', r, c } : null
+        };
+      }
+      case 'g2Division': {
+        if (diff === 1) {
+          const d = rand(2, 8), q = rand(2, 9), tot = d * q;
+          return {
+            grade: 2, topic, badge: '平均分', prompt: `把 ${tot} 颗糖平均分给 ${d} 只小狐狸，每只分到几颗？`,
+            expr: `${tot} ÷ ${d} = ?`, mode: 'num', ans: `${q}`,
+            hint: `想乘法口诀：${d} × ( ) = ${tot}？`, exp: `${tot} ÷ ${d} = ${q}。`
+          };
+        } else {
+          const d = rand(3, 8), q = rand(3, 8), rem = rand(1, d - 1), tot = d * q + rem;
+          return {
+            grade: 2, topic, badge: '有余数除法', prompt: `有 ${tot} 名同学划船，每条船最多坐 ${d} 人，至少需要租几条船？`,
+            mode: 'mc', options: intChoices(q + 1, 2, 2).map(v => `${v}条`), ans: `${q + 1}条`,
+            hint: `${tot} ÷ ${d} = ${q} 条……余 ${rem} 人，剩下的 ${rem} 人也要再租 1 条船！`,
+            exp: `${q} + 1 = ${q + 1} 条船。`
+          };
+        }
+      }
+      case 'g2MeasureTime': {
+        const m = rand(2, 8), cm = diff === 1 ? 0 : rand(10, 80), ans = m * 100 + cm;
+        return {
+          grade: 2, topic, badge: '长度换算', prompt: '记住 1 米 = 100 厘米，填出得数：',
+          expr: cm === 0 ? `${m}米 = ( ? )厘米` : `${m}米${cm}厘米 = ( ? )厘米`, mode: 'num', ans: `${ans}`,
+          hint: `${m} 米 = ${m * 100} 厘米，再加上 ${cm} 厘米。`, exp: `答案是 ${ans} 厘米。`
+        };
+      }
+      case 'g3MultiMulDiv': {
+        const a = rand(14, 46), b = rand(3, 8), ans = a * b;
+        return {
+          grade: 3, topic, badge: '多位数乘法', prompt: '拆分十位和个位，算出准确积',
+          expr: `${a} × ${b} = ?`, mode: 'num', ans: `${ans}`,
+          hint: `先算 ${Math.floor(a / 10) * 10} × ${b}，再算 ${(a % 10)} × ${b}，最后相加。`,
+          exp: `${Math.floor(a / 10) * 10 * b} + ${(a % 10) * b} = ${ans}。`
+        };
+      }
+      case 'g3FractionIntro': {
+        const den = pick([4, 5, 6, 8]);
+        if (diff === 1) {
+          const num = rand(1, den - 1), ans = `${num}/${den}`;
+          const opts = [...new Set([ans, `${Math.max(1, num - 1)}/${den}`, `${Math.min(den, num + 1)}/${den}`, `${den - num}/${den}`, `${num}/${den + 1}`, `1/${den}`, `${num}/${den + 2}`])].slice(0, 4);
+          return {
+            grade: 3, topic, badge: '认识分数', prompt: '涂色部分占整个圆形披萨的几分之几？',
+            mode: 'mc', options: shuffle(opts), ans,
+            hint: `圆被平均分成 ${den} 份（分母），涂色占 ${num} 份（分子）。`, exp: `涂色部分是 ${ans}。`,
+            aid: { type: 'pie', n1: num, d: den, n2: 0 }
+          };
+        } else {
+          const a = rand(1, den - 2), b = rand(1, den - a), s = a + b, ans = s === den ? '1' : `${s}/${den}`;
+          const opts = [...new Set([ans, `${Math.max(1, s - 1)}/${den}`, `${Math.min(den, s + 1)}/${den}`, `${a}/${den}`, `${s}/${den * 2}`, `${s}/${den + 1}`, `1/${den}`])].slice(0, 4);
+          return {
+            grade: 3, topic, badge: '同分母加法', prompt: '看披萨涂色块，计算同分母分数相加：',
+            expr: `${a}/${den} + ${b}/${den} = ?`, mode: 'mc', options: shuffle(opts), ans,
+            hint: `分母不变，分子 ${a} + ${b} = ${s}。`, exp: `结果是 ${ans}。`,
+            aid: { type: 'pie', n1: a, d: den, n2: b }
+          };
+        }
+      }
+      case 'g3PerimeterArea': {
+        const w = rand(5, 14), h = rand(3, 9), askArea = diff >= 2 && Math.random() < 0.55;
+        const ans = askArea ? w * h : 2 * (w + h);
+        return {
+          grade: 3, topic, badge: askArea ? '长方形面积' : '长方形周长',
+          prompt: `求下面长方形的${askArea ? '面积（cm²）' : '周长（cm）'}`,
+          expr: `长 ${w}cm，宽 ${h}cm，${askArea ? '面积' : '周长'} = ?`, mode: 'num', ans: `${ans}`,
+          hint: askArea ? '长方形面积 = 长 × 宽。' : '长方形周长 = (长 + 宽) × 2。',
+          exp: askArea ? `${w} × ${h} = ${ans}（cm²）。` : `(${w} + ${h}) × 2 = ${ans}（cm）。`,
+          aid: { type: 'rect', w, h, showArea: askArea }
+        };
+      }
+      case 'g3WordProblems': {
+        const sp = pick([4, 5, 6]), gaps = rand(5, 10), len = sp * gaps, ans = gaps + 1;
+        return {
+          grade: 3, topic, badge: '植树思维', prompt: `一条长 ${len} 米的小路一边种树，每隔 ${sp} 米种一棵，两端都要种，一共种多少棵？`,
+          mode: 'mc', options: intChoices(ans, 2, 3).map(v => `${v}棵`), ans: `${ans}棵`,
+          hint: `两端都种树：棵数 = 间隔数 + 1 = ${len} ÷ ${sp} + 1。`, exp: `${gaps} + 1 = ${ans} 棵。`
+        };
+      }
+      case 'g4MixedOps': {
+        if (diff >= 2) {
+          const k = rand(14, 58), p1 = rand(24, 66), p2 = 100 - p1, ans = k * 100;
+          return {
+            grade: 4, topic, badge: '乘法分配律', prompt: '提取公因数巧算，一秒出答案！',
+            expr: `${k} × ${p1} + ${k} × ${p2} = ?`, mode: 'num', ans: `${ans}`,
+            hint: `原式 = ${k} × (${p1} + ${p2}) = ${k} × 100。`, exp: `${k} × 100 = ${ans}。`
+          };
+        } else {
+          const a = rand(12, 28), b = rand(4, 8), c = rand(15, 45), ans = a * b + c;
+          return {
+            grade: 4, topic, badge: '四则混合', prompt: '先乘除后加减，算出结果',
+            expr: `${c} + ${a} × ${b} = ?`, mode: 'num', ans: `${ans}`,
+            hint: `先算 ${a} × ${b} = ${a * b}，再加 ${c}。`, exp: `${c} + ${a * b} = ${ans}。`
+          };
+        }
+      }
+      case 'g4Decimals': {
+        const a = rand(25, 125), b = rand(14, 85), ans = fmt10(a + b);
+        return {
+          grade: 4, topic, badge: '小数加法', prompt: '对齐小数点相加',
+          expr: `${fmt10(a)} + ${fmt10(b)} = ?`, mode: 'num', allowDecimal: true, ans,
+          hint: '十分位加十分位，满 10 向个位进 1！', exp: `${fmt10(a)} + ${fmt10(b)} = ${ans}。`
+        };
+      }
+      case 'g4TrianglesAngles': {
+        const a = rand(38, 72), b = rand(38, 72), c = 180 - a - b;
+        return {
+          grade: 4, topic, badge: '三角形内角和', prompt: '已知三角形的两个内角，求未知角 ∠C 的度数',
+          expr: `∠A = ${a}°，∠B = ${b}°，∠C = ?°`, mode: 'num', ans: `${c}`,
+          hint: '任意三角形的三个内角之和都是 180°！', exp: `180° - ${a}° - ${b}° = ${c}°。`,
+          aid: { type: 'triangle', a, b }
+        };
+      }
+      case 'g4ClassicThinking': {
+        const ch = rand(3, 8), rb = rand(2, 7), heads = ch + rb, legs = ch * 2 + rb * 4;
+        return {
+          grade: 4, topic, badge: '鸡兔同笼', prompt: `笼子里有鸡和兔共 ${heads} 只，数一数一共有 ${legs} 条腿。笼子里有几只兔？`,
+          mode: 'num', ans: `${rb}`,
+          hint: `假设全是鸡，共有 ${heads * 2} 条腿，少了 ${legs - heads * 2} 条腿；每换 1 只兔多 2 条腿！`,
+          exp: `兔 = (${legs} - ${heads * 2}) ÷ 2 = ${rb} 只，鸡 = ${ch} 只。`
+        };
+      }
+      case 'g5DecimalMulDiv': {
+        const a10 = rand(12, 42), b = pick([2, 4, 5, 6, 8]), ans = fmt10(a10 * b);
+        return {
+          grade: 5, topic, badge: '小数乘法', prompt: '先按整数算，再点 1 位小数点',
+          expr: `${fmt10(a10)} × ${b} = ?`, mode: 'num', allowDecimal: true, ans,
+          hint: `${a10} × ${b} = ${a10 * b}，向左移动 1 位小数点。`, exp: `${fmt10(a10)} × ${b} = ${ans}。`
+        };
+      }
+      case 'g5FactorsPrimes': {
+        const [a, b] = pick([[12, 18], [16, 24], [15, 25], [18, 27], [20, 30], [24, 36]]);
+        const g = gcd(a, b);
+        return {
+          grade: 5, topic, badge: '最大公因数', prompt: `求 ${a} 和 ${b} 的最大公因数`,
+          expr: `gcd(${a}, ${b}) = ?`, mode: 'num', ans: `${g}`,
+          hint: '用短除法找出它们共同的质因数并相乘！', exp: `${a} 和 ${b} 的最大公因数是 ${g}。`
+        };
+      }
+      case 'g5FractionOps': {
+        const [n1, d1, n2, d2, add] = pick([[1, 2, 1, 3, true], [1, 2, 1, 4, true], [1, 3, 1, 6, true], [3, 4, 1, 2, false], [5, 6, 1, 3, false]]);
+        const cd = d1 * d2 / gcd(d1, d2), m1 = n1 * (cd / d1), m2 = n2 * (cd / d2);
+        const rn = add ? m1 + m2 : m1 - m2, g = gcd(rn, cd), sn = rn / g, sd = cd / g;
+        const ans = sd === 1 ? `${sn}` : `${sn}/${sd}`, op = add ? '+' : '-';
+        const opts = shuffle([...new Set([ans, `${Math.max(1, sn + 1)}/${sd}`, `${n1 + n2}/${d1 + d2}`, `${sn}/${sd + 2}`, `1/${sd}`])].slice(0, 4));
+        if (!opts.includes(ans)) opts[0] = ans;
+        return {
+          grade: 5, topic, badge: '异分母通分', prompt: '先通分再计算，结果化成最简分数',
+          expr: `${n1}/${d1} ${op} ${n2}/${d2} = ?`, mode: 'mc', options: shuffle(opts), ans,
+          hint: `公分母是 ${cd}：${m1}/${cd} ${op} ${m2}/${cd}。`, exp: `通分计算得 ${rn}/${cd}${g > 1 ? ` = ${ans}` : ''}。`,
+          aid: { type: 'pie', n1: m1, d: cd, n2: add ? m2 : 0 }
+        };
+      }
+      case 'g5EquationPoly': {
+        const x = rand(3, 12), k = rand(2, 6), b = rand(4, 18), rhs = k * x + b;
+        return {
+          grade: 5, topic, badge: '天平解方程', prompt: '保持天平两边平衡，求出未知数 x 的值',
+          expr: `${k}x + ${b} = ${rhs}`, mode: 'num', ans: `${x}`,
+          hint: `两边同时减去 ${b}，得到 ${k}x = ${k * x}，再同时除以 ${k}。`,
+          exp: `${k}x = ${k * x}，所以 x = ${x}。`,
+          aid: { type: 'scale', left: `${k}x + ${b}`, right: `${rhs}` }
+        };
+      }
+      case 'g6FractionRatio': {
+        const r1 = rand(2, 5), r2 = rand(3, 6), u = rand(4, 10), tot = (r1 + r2) * u, ans = r1 * u;
+        return {
+          grade: 6, topic, badge: '按比分配', prompt: `把 ${tot} 本科普书按 ${r1} : ${r2} 分给两班，第一班分到多少本？`,
+          mode: 'num', ans: `${ans}`,
+          hint: `总份数 ${r1 + r2} 份，每份 ${tot} ÷ ${r1 + r2} = ${u} 本。`, exp: `${r1} × ${u} = ${ans} 本。`
+        };
+      }
+      case 'g6PercentDiscount': {
+        const orig = pick([100, 200, 300, 400]), disc = pick([70, 75, 80, 85, 90]);
+        const label = disc % 10 === 0 ? `${disc / 10}折` : `${Math.floor(disc / 10)}${disc % 10}折`;
+        const ans = orig * disc / 100;
+        return {
+          grade: 6, topic, badge: '生活折扣', prompt: `一套数学绘本原价 ${orig} 元，六一活动打「${label}」出售，现价是多少元？`,
+          mode: 'num', ans: `${ans}`,
+          hint: `${label}即按原价的 ${disc}% 出售：${orig} × ${disc}%。`, exp: `${orig} × ${disc}% = ${ans} 元。`
+        };
+      }
+      case 'g6CircleGeo': {
+        const r = pick([2, 3, 4, 5, 6, 10]), askArea = diff >= 2 && Math.random() < 0.5;
+        const ans = askArea ? fmt100(314 * r * r) : fmt100(2 * 314 * r);
+        return {
+          grade: 6, topic, badge: askArea ? '圆的面积' : '圆的周长',
+          prompt: `看图计算圆的${askArea ? '面积（cm²）' : '周长（cm）'}（π 取 3.14）`,
+          expr: `r = ${r}cm，${askArea ? 'S = πr²' : 'C = 2πr'} = ?`, mode: 'num', allowDecimal: true, ans,
+          hint: askArea ? `S = 3.14 × ${r} × ${r}。` : `C = 2 × 3.14 × ${r}。`,
+          exp: `${askArea ? `3.14 × ${r * r}` : `3.14 × ${2 * r}`} = ${ans}。`,
+          aid: { type: 'circle', r }
+        };
+      }
+      default: {
+        const [aD, bD, ans] = pick([[6, 3, 2], [12, 4, 3], [10, 15, 6], [6, 12, 4], [20, 30, 12]]);
+        return {
+          grade: 6, topic: 'g6SolidMaster', badge: '工程合作',
+          prompt: `修一条小路，甲队独做需 ${aD} 天，乙队独做需 ${bD} 天，两队合作需要几天修完？`,
+          mode: 'mc', options: intChoices(ans, 3, 1).map(v => `${v}天`), ans: `${ans}天`,
+          hint: `合作效率 = 1/${aD} + 1/${bD}，合作天数 = 1 ÷ 合作效率。`, exp: `合作需要 ${ans} 天。`
+        };
+      }
+    }
+  }
+
+  function makeSpeedQuestion(gradeId) {
+    if (gradeId === 1) {
+      const a = rand(5, 9), b = rand(11 - a, 9);
+      return { grade: 1, topic: 'g1AddSub20', badge: '闪电口算', prompt: '快速算出得数', expr: `${a} + ${b} = ?`, mode: 'num', ans: `${a + b}`, hint: '凑十法！', exp: `${a} + ${b} = ${a + b}` };
+    }
+    if (gradeId === 2) {
+      const a = rand(2, 9), b = rand(2, 9);
+      return { grade: 2, topic: 'g2Multiply99', badge: '闪电口诀', prompt: '快速算出得数', expr: `${a} × ${b} = ?`, mode: 'num', ans: `${a * b}`, hint: '背九九乘法表！', exp: `${a} × ${b} = ${a * b}` };
+    }
+    if (gradeId === 3) {
+      const a = rand(12, 39), b = rand(3, 8);
+      return { grade: 3, topic: 'g3MultiMulDiv', badge: '闪电乘法', prompt: '快速算出得数', expr: `${a} × ${b} = ?`, mode: 'num', ans: `${a * b}`, hint: '拆整十和个位！', exp: `${a} × ${b} = ${a * b}` };
+    }
+    if (gradeId === 4) {
+      const k = rand(2, 9);
+      return { grade: 4, topic: 'g4MixedOps', badge: '巧算提速', prompt: '运用结合律口算', expr: `25 × ${4 * k} = ?`, mode: 'num', ans: `${100 * k}`, hint: '25×4=100！', exp: `25 × 4 × ${k} = ${100 * k}` };
+    }
+    if (gradeId === 5) {
+      const x = rand(2, 12), k = rand(2, 5), b = rand(3, 15);
+      return { grade: 5, topic: 'g5EquationPoly', badge: '极速方程', prompt: '求 x 的值', expr: `${k}x + ${b} = ${k * x + b}`, mode: 'num', ans: `${x}`, hint: '移项再除以系数！', exp: `x = ${x}` };
+    }
+    const base = pick([40, 80, 100, 120, 200]), pct = pick([10, 20, 25, 50]);
+    return { grade: 6, topic: 'g6PercentDiscount', badge: '百分数速算', prompt: '计算百分比', expr: `${base} × ${pct}% = ?`, mode: 'num', ans: `${base * pct / 100}`, hint: `${pct}% = ${pct / 100}`, exp: `${base} × ${pct}% = ${base * pct / 100}` };
+  }
+
+  function matchAnswer(input, ans) {
+    const a = String(input || '').trim().replace(/\s+/g, '');
+    const b = String(ans || '').trim().replace(/\s+/g, '');
+    if (a === b) return true;
+    const na = Number(a), nb = Number(b);
+    return !Number.isNaN(na) && !Number.isNaN(nb) && a !== '' && Math.abs(na - nb) < 1e-6;
+  }
+
+  // =========================================================
+  // 5. SVG VECTOR FOX MASCOT & VISUAL AIDS
+  // =========================================================
+  function renderFoxSVG({ size = 110, mood = 'happy', headAcc = state.headAcc, neckAcc = state.neckAcc, stage = getPetStage(), float = true } = {}) {
+    const eyeSVG = mood === 'cheering'
+      ? `<path d="M40 53 Q45 47 50 53" stroke="#3B2314" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+         <path d="M70 53 Q75 47 80 53" stroke="#3B2314" stroke-width="3.2" fill="none" stroke-linecap="round"/>`
+      : `<circle cx="45" cy="52" r="5.5" fill="#3B2314"/><circle cx="43.5" cy="50" r="2" fill="#FFF"/>
+         <circle cx="75" cy="52" r="5.5" fill="#3B2314"/><circle cx="73.5" cy="50" r="2" fill="#FFF"/>`;
+
+    const mouthSVG = mood === 'oops'
+      ? `<circle cx="60" cy="69" r="3.8" stroke="#3B2314" stroke-width="2.4" fill="none"/>`
+      : (mood === 'thinking'
+        ? `<line x1="55" y1="68" x2="65" y2="68" stroke="#3B2314" stroke-width="2.6" stroke-linecap="round"/>`
+        : `<path d="M53 65 Q60 75 67 65 Z" fill="#D94E5A" stroke="#3B2314" stroke-width="2" stroke-linejoin="round"/>`);
+
+    const capeSVG = neckAcc === 'starCape'
+      ? `<path d="M38 78 L82 78 L98 112 Q60 105 22 112 Z" fill="#5B3FD6"/><text x="34" y="102" font-size="10" fill="#FFC800">✦</text><text x="80" y="102" font-size="10" fill="#FFC800">★</text>`
+      : '';
+    const scarfSVG = neckAcc === 'scarf'
+      ? `<rect x="38" y="75" width="44" height="10" rx="5" fill="#EF4444"/><rect x="66" y="79" width="10" height="20" rx="4" transform="rotate(-10 71 89)" fill="#DC2626"/><text x="68" y="94" font-size="9" fill="#FFC800">⚡</text>`
+      : '';
+
+    let headSVG = '';
+    if (headAcc === 'glasses') {
+      headSVG = `<circle cx="45" cy="52" r="10.5" fill="none" stroke="#4A2E1B" stroke-width="2.8"/>
+                 <circle cx="75" cy="52" r="10.5" fill="none" stroke="#4A2E1B" stroke-width="2.8"/>
+                 <line x1="55.5" y1="52" x2="64.5" y2="52" stroke="#4A2E1B" stroke-width="2.8"/>`;
+    } else if (headAcc === 'scholarCap') {
+      headSVG = `<polygon points="60,12 88,22 60,32 32,22" fill="#1E293B"/><rect x="46" y="25" width="28" height="9" rx="3" fill="#334155"/><circle cx="82" cy="31" r="3.5" fill="#FFC800"/>`;
+    } else if (headAcc === 'wizardHat') {
+      headSVG = `<ellipse cx="60" cy="30" rx="28" ry="6" fill="#5B21B6"/><polygon points="60,3 80,30 40,30" fill="#7C3AED"/><text x="55" y="24" font-size="11" fill="#FFC800">★</text>`;
+    } else if (headAcc === 'crown') {
+      headSVG = `<polygon points="41,30 45,14 53,23 60,10 67,23 75,14 79,30" fill="#FFC800" stroke="#B45309" stroke-width="2" stroke-linejoin="round"/>`;
+    }
+
+    return `
+      <svg width="${size}" height="${size}" viewBox="0 0 120 120" class="${float ? 'fox-float' : ''} shrink-0">
+        <defs>
+          <radialGradient id="aura_${stage.id}" cx="50%" cy="50%" r="50%">
+            <stop offset="20%" stop-color="${stage.aura}" stop-opacity="0.95"/>
+            <stop offset="100%" stop-color="${stage.aura}" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <circle cx="60" cy="60" r="56" fill="url(#aura_${stage.id})"/>
+        ${capeSVG}
+        <!-- Fluffy Tail -->
+        <ellipse cx="28" cy="84" rx="14" ry="20" transform="rotate(-32 28 84)" fill="#F0751C"/>
+        <circle cx="20" cy="72" r="9" fill="#FFF7EB"/>
+        <!-- Body -->
+        <rect x="38" y="74" width="44" height="36" rx="18" fill="#F47C20"/>
+        <ellipse cx="60" cy="93" rx="13" ry="14" fill="#FFF7EB"/>
+        <text x="54" y="97" font-size="12" fill="${stage.id >= 4 ? '#38BDF8' : '#FFC800'}">★</text>
+        <rect x="42" y="100" width="11" height="12" rx="5.5" fill="#7A3818"/>
+        <rect x="67" y="100" width="11" height="12" rx="5.5" fill="#7A3818"/>
+        ${scarfSVG}
+        <!-- Ears -->
+        <polygon points="32,20 48,38 26,44" fill="#E76A15"/>
+        <polygon points="34,26 44,38 31,41" fill="#FFF3DE"/>
+        <polygon points="88,20 72,38 94,44" fill="#E76A15"/>
+        <polygon points="86,26 76,38 89,41" fill="#FFF3DE"/>
+        <!-- Head -->
+        <ellipse cx="60" cy="54" rx="34" ry="27" fill="#FF9234"/>
+        <ellipse cx="45" cy="63" rx="18" ry="13" fill="#FFF7EB"/>
+        <ellipse cx="75" cy="63" rx="18" ry="13" fill="#FFF7EB"/>
+        <ellipse cx="36" cy="59" rx="6" ry="3.5" fill="#FF7B89" opacity="0.45"/>
+        <ellipse cx="84" cy="59" rx="6" ry="3.5" fill="#FF7B89" opacity="0.45"/>
+        ${eyeSVG}
+        <ellipse cx="60" cy="61" rx="5" ry="3.5" fill="#3B2314"/>
+        ${mouthSVG}
+        ${headSVG}
+      </svg>`;
+  }
+
+  function renderVisualAid(aid) {
+    if (!aid) return '';
+    let inner = '';
+    if (aid.type === 'tenFrame') {
+      const renderGrid = start => {
+        let cells = '';
+        for (let i = 0; i < 10; i++) {
+          const idx = start + i;
+          let dot = '';
+          if (aid.isSub) {
+            if (idx < aid.a) {
+              const crossed = idx >= (aid.a - aid.b);
+              dot = crossed
+                ? `<div class="w-4 h-4 rounded-full bg-slate-300 flex items-center justify-center text-[10px] font-black text-rose-500">×</div>`
+                : `<div class="w-4 h-4 rounded-full bg-[#FF8A2B]"></div>`;
+            }
+          } else {
+            if (idx < aid.a) dot = `<div class="w-4 h-4 rounded-full bg-[#FF8A2B]"></div>`;
+            else if (idx < aid.a + aid.b) dot = `<div class="w-4 h-4 rounded-full bg-[#1CB0F6]"></div>`;
+          }
+          cells += `<div class="w-6 h-6 rounded bg-white border border-slate-300 flex items-center justify-center">${dot}</div>`;
+        }
+        return `<div class="grid grid-cols-5 gap-1">${cells}</div>`;
+      };
+      inner = `<div class="flex flex-col items-center gap-2">
+        <div class="flex gap-3">${renderGrid(0)}${renderGrid(10)}</div>
+        <div class="text-xs font-bold text-slate-500">${aid.isSub ? `灰叉表示划掉 ${aid.b} 个` : `橙色 ${aid.a} 个 + 蓝色 ${aid.b} 个`}</div>
+      </div>`;
+    } else if (aid.type === 'clock') {
+      let nums = '';
+      for (let n = 1; n <= 12; n++) {
+        const ang = n * 30 * Math.PI / 180;
+        const x = 64 + Math.sin(ang) * 44, y = 64 - Math.cos(ang) * 44;
+        nums += `<text x="${x}" y="${y + 4}" text-anchor="middle" font-size="11" font-weight="800" fill="#1E293B">${n}</text>`;
+      }
+      const mAng = aid.m * 6, hAng = ((aid.h % 12) + aid.m / 60) * 30;
+      inner = `<svg width="128" height="128" viewBox="0 0 128 128">
+        <circle cx="64" cy="64" r="58" fill="#FFF" stroke="#1CB0F6" stroke-width="5"/>
+        ${nums}
+        <line x1="64" y1="64" x2="64" y2="24" stroke="#1CB0F6" stroke-width="4" stroke-linecap="round" transform="rotate(${mAng} 64 64)"/>
+        <line x1="64" y1="64" x2="64" y2="36" stroke="#FF4B4B" stroke-width="6" stroke-linecap="round" transform="rotate(${hAng} 64 64)"/>
+        <circle cx="64" cy="64" r="5" fill="#1E293B"/>
+      </svg>`;
+    } else if (aid.type === 'pie') {
+      let paths = '';
+      for (let i = 0; i < aid.d; i++) {
+        const a1 = (i / aid.d) * 2 * Math.PI - Math.PI / 2;
+        const a2 = ((i + 1) / aid.d) * 2 * Math.PI - Math.PI / 2;
+        const x1 = 56 + 48 * Math.cos(a1), y1 = 56 + 48 * Math.sin(a1);
+        const x2 = 56 + 48 * Math.cos(a2), y2 = 56 + 48 * Math.sin(a2);
+        const large = (a2 - a1) > Math.PI ? 1 : 0;
+        const fill = i < aid.n1 ? '#FF8A2B' : (i < aid.n1 + aid.n2 ? '#1CB0F6' : '#FFFFFF');
+        paths += `<path d="M56,56 L${x1},${y1} A48,48 0 ${large},1 ${x2},${y2} Z" fill="${fill}" stroke="#334155" stroke-width="1.8"/>`;
+      }
+      inner = `<div class="flex flex-col items-center gap-1.5">
+        <svg width="112" height="112" viewBox="0 0 112 112">${paths}</svg>
+        ${aid.n2 ? `<div class="flex gap-3 text-xs font-bold"><span class="text-[#FF8A2B]">● ${aid.n1}/${aid.d}</span><span class="text-[#1CB0F6]">● ${aid.n2}/${aid.d}</span></div>` : ''}
+      </div>`;
+    } else if (aid.type === 'grid') {
+      let rows = '';
+      for (let r = 0; r < aid.r; r++) {
+        rows += `<div class="flex gap-1.5">${'<span class="text-amber-400 text-base">★</span>'.repeat(aid.c)}</div>`;
+      }
+      inner = `<div class="flex flex-col items-center gap-0.5">${rows}<div class="text-xs font-bold text-slate-500 mt-1">${aid.r} 行 × 每行 ${aid.c} 颗</div></div>`;
+    } else if (aid.type === 'rect') {
+      inner = `<div class="flex flex-col items-center gap-1.5">
+        <div class="text-xs font-extrabold text-[#1289C8]">${aid.w} cm</div>
+        <div class="flex items-center gap-2">
+          <div class="w-36 h-20 rounded-lg border-[3px] flex items-center justify-center text-sm font-extrabold text-slate-700" style="border-color:${aid.showArea ? '#1CB0F6' : '#FF8A2B'};background:${aid.showArea ? '#1CB0F628' : '#FFF'}">${aid.showArea ? '面积 = ?' : '周长 = ?'}</div>
+          <div class="text-xs font-extrabold text-[#DC6B0E]">${aid.h} cm</div>
+        </div>
+      </div>`;
+    } else if (aid.type === 'triangle') {
+      inner = `<svg width="176" height="106" viewBox="0 0 176 106">
+        <polygon points="88,12 162,92 14,92" fill="#8E5BFF22" stroke="#8E5BFF" stroke-width="3" stroke-linejoin="round"/>
+        <text x="88" y="42" text-anchor="middle" font-size="14" font-weight="900" fill="#FF4B4B">?</text>
+        <text x="36" y="85" font-size="12" font-weight="800" fill="#6A38D9">${aid.a}°</text>
+        <text x="118" y="85" font-size="12" font-weight="800" fill="#6A38D9">${aid.b}°</text>
+      </svg>`;
+    } else if (aid.type === 'circle') {
+      inner = `<svg width="118" height="118" viewBox="0 0 118 118">
+        <circle cx="59" cy="59" r="50" fill="#1CB0F622" stroke="#1CB0F6" stroke-width="3"/>
+        <line x1="59" y1="59" x2="109" y2="59" stroke="#FF4B4B" stroke-width="3"/>
+        <circle cx="59" cy="59" r="4" fill="#1E293B"/>
+        <text x="84" y="51" text-anchor="middle" font-size="12" font-weight="800" fill="#FF4B4B">r=${aid.r}cm</text>
+      </svg>`;
+    } else if (aid.type === 'scale') {
+      inner = `<div class="flex flex-col items-center gap-1">
+        <div class="flex items-center gap-4">
+          <span class="px-3 py-1.5 rounded-lg bg-[#8E5BFF] text-white font-extrabold text-sm">${aid.left}</span>
+          <span class="font-black text-slate-400 text-lg">=</span>
+          <span class="px-3.5 py-1.5 rounded-lg bg-[#FF8A2B] text-white font-extrabold text-sm">${aid.right}</span>
+        </div>
+        <div class="w-44 h-1.5 rounded-full bg-slate-600"></div>
+        <div class="w-0 h-0 border-l-[10px] border-r-[10px] border-b-[14px] border-l-transparent border-r-transparent border-b-slate-500"></div>
+      </div>`;
+    }
+    return `<div class="w-full p-3 rounded-2xl bg-[#F8FBFF] border border-[#DDE8F5] flex items-center justify-center">${inner}</div>`;
+  }
+
+  // =========================================================
+  // 6. QUIZ CONTROLLER
+  // =========================================================
+  function startQuiz(type, payload) {
+    Sound.tap();
+    if (activeQuiz && activeQuiz.timer) clearInterval(activeQuiz.timer);
+
+    if (type === 'stage') {
+      if (state.hearts <= 0) { openHeartModal(); return; }
+      const qs = [];
+      for (let i = 0; i < payload.count; i++) qs.push(makeQuestion(payload.topic, payload.tier));
+      activeQuiz = { type, stage: payload, title: `${payload.unitTitle} · ${payload.title}`, questions: qs, idx: 0, input: '', selected: null, feedback: 'answering', showHint: false, correct: 0, answered: 0, combo: 0, maxCombo: 0, secLeft: 0, timer: null, summary: null };
+    } else if (type === 'speed') {
+      const qs = Array.from({ length: 45 }, () => makeSpeedQuestion(state.grade));
+      activeQuiz = { type, grade: state.grade, title: `${getGradeObj().title} · 60秒闪电口算`, questions: qs, idx: 0, input: '', selected: null, feedback: 'answering', showHint: false, correct: 0, answered: 0, combo: 0, maxCombo: 0, secLeft: 60, timer: null, summary: null };
+      activeQuiz.timer = setInterval(() => {
+        if (!activeQuiz || activeQuiz.summary) return;
+        activeQuiz.secLeft -= 1;
+        if (activeQuiz.secLeft <= 0) finishQuiz(false);
+        else render();
+      }, 1000);
+    } else if (type === 'mistake') {
+      const qs = state.wrongQuestions.slice(0, 10).map(r => r.q);
+      if (!qs.length) return;
+      activeQuiz = { type, title: '错题消除营', questions: qs, idx: 0, input: '', selected: null, feedback: 'answering', showHint: false, correct: 0, answered: 0, combo: 0, maxCombo: 0, secLeft: 0, timer: null, summary: null };
+    } else if (type === 'unit') {
+      const qs = Array.from({ length: 6 }, (_, i) => makeQuestion(payload.topic, (i % 3) + 1));
+      activeQuiz = { type, unit: payload, title: `${payload.title} · 自由专项`, questions: qs, idx: 0, input: '', selected: null, feedback: 'answering', showHint: false, correct: 0, answered: 0, combo: 0, maxCombo: 0, secLeft: 0, timer: null, summary: null };
+    }
+    render();
+  }
+
+  function submitQuizAnswer() {
+    const qz = activeQuiz;
+    if (!qz || qz.feedback !== 'answering') return;
+    const q = qz.questions[qz.idx];
+    const userAns = q.mode === 'num' ? qz.input : qz.selected;
+    if (!userAns) return;
+
+    const ok = matchAnswer(userAns, q.ans);
+    qz.answered += 1;
+    state.totalAnswered += 1;
+    const tk = todayKey();
+    state.dailyLog[tk] = (state.dailyLog[tk] || 0) + 1;
+    if (state.lastStudyDay !== tk) {
+      state.lastStudyDay = tk;
+    }
+
+    if (ok) {
+      qz.correct += 1;
+      qz.combo += 1;
+      qz.maxCombo = Math.max(qz.maxCombo, qz.combo);
+      state.totalCorrect += 1;
+      state.bestCombo = Math.max(state.bestCombo, qz.combo);
+      state.gradeCorrect[q.grade] = (state.gradeCorrect[q.grade] || 0) + 1;
+      state.petMood = Math.min(100, state.petMood + 1);
+      qz.feedback = 'correct';
+      Sound.correct(qz.combo);
+
+      if (qz.type === 'mistake') {
+        const wIdx = state.wrongQuestions.findIndex(r => r.q.prompt === q.prompt && r.q.expr === q.expr);
+        if (wIdx >= 0) {
+          state.wrongQuestions.splice(wIdx, 1);
+          state.mistakesCleared += 1;
+          state.hearts = Math.min(5, state.hearts + 1);
+          state.coins += 8;
+          state.xp += 12;
+        }
+      }
+      saveState();
+      if (qz.type === 'speed') {
+        render();
+        setTimeout(() => advanceQuiz(), 260);
+        return;
+      }
+    } else {
+      qz.combo = 0;
+      qz.feedback = 'wrong';
+      Sound.wrong();
+      if (qz.type === 'stage') state.hearts = Math.max(0, state.hearts - 1);
+      const exists = state.wrongQuestions.some(r => r.q.prompt === q.prompt && r.q.expr === q.expr);
+      if (!exists) state.wrongQuestions.unshift({ id: Date.now() + Math.random(), q, wrongAns: userAns });
+      if (state.wrongQuestions.length > 30) state.wrongQuestions.length = 30;
+      saveState();
+      if (qz.type === 'speed') {
+        render();
+        setTimeout(() => advanceQuiz(), 520);
+        return;
+      }
+    }
+    render();
+  }
+
+  function advanceQuiz() {
+    const qz = activeQuiz;
+    if (!qz || qz.summary) return;
+    if (qz.type === 'stage' && state.hearts <= 0) {
+      finishQuiz(true);
+      return;
+    }
+    if (qz.type === 'speed') {
+      if (qz.idx + 1 >= qz.questions.length) qz.questions.push(makeSpeedQuestion(qz.grade));
+      qz.idx += 1;
+      qz.input = ''; qz.selected = null; qz.feedback = 'answering'; qz.showHint = false;
+      render();
+      return;
+    }
+    if (qz.idx + 1 >= qz.questions.length) {
+      finishQuiz(false);
+    } else {
+      qz.idx += 1;
+      qz.input = ''; qz.selected = null; qz.feedback = 'answering'; qz.showHint = false;
+      render();
+    }
+  }
+
+  function finishQuiz(outOfHearts) {
+    const qz = activeQuiz;
+    if (!qz) return;
+    if (qz.timer) clearInterval(qz.timer);
+    let stars = 0, coins = 0, xp = 0, berry = false, newRec = false;
+
+    if (qz.type === 'stage') {
+      if (!outOfHearts) {
+        const ratio = qz.correct / qz.questions.length;
+        stars = ratio >= 0.9 ? 3 : (ratio >= 0.7 ? 2 : (ratio >= 0.5 ? 1 : 0));
+        if (stars > (state.stageStars[qz.stage.id] || 0)) state.stageStars[qz.stage.id] = stars;
+        const mult = stars === 3 ? 1.25 : (stars === 2 ? 1 : (stars === 1 ? 0.75 : 0.35));
+        coins = Math.round(qz.stage.coins * mult);
+        xp = Math.round(qz.stage.xp * mult);
+        berry = stars >= 2;
+        state.coins += coins; state.xp += xp;
+        if (berry) state.berries += 1;
+        state.petMood = Math.min(100, state.petMood + stars * 4);
+        if (stars > 0) Sound.victory();
+      }
+    } else if (qz.type === 'speed') {
+      newRec = qz.correct > state.bestSpeedScore;
+      if (newRec) state.bestSpeedScore = qz.correct;
+      coins = Math.max(5, qz.correct * 3);
+      xp = Math.max(10, qz.correct * 4);
+      stars = qz.correct >= 16 ? 3 : (qz.correct >= 9 ? 2 : 1);
+      berry = qz.correct >= 12;
+      state.coins += coins; state.xp += xp;
+      if (berry) state.berries += 1;
+      Sound.victory();
+    } else if (qz.type === 'mistake') {
+      stars = qz.correct === qz.questions.length ? 3 : 2;
+      coins = qz.correct * 8; xp = qz.correct * 12;
+      Sound.victory();
+    } else {
+      stars = qz.correct >= 5 ? 3 : (qz.correct >= 3 ? 2 : 1);
+      coins = Math.max(5, qz.correct * 3); xp = Math.max(10, qz.correct * 5);
+      state.coins += coins; state.xp += xp;
+      Sound.victory();
+    }
+    saveState();
+    qz.summary = { stars, coins, xp, berry, newRec, outOfHearts };
+    render();
+  }
+
+  // =========================================================
+  // 7. MODALS
+  // =========================================================
+  function showModal(html) {
+    const layer = document.getElementById('modalLayer');
+    layer.innerHTML = html;
+    layer.classList.remove('hidden');
+    layer.classList.add('flex');
+    layer.onclick = e => { if (e.target === layer) closeModal(); };
+  }
+  function closeModal() {
+    const layer = document.getElementById('modalLayer');
+    layer.classList.add('hidden');
+    layer.classList.remove('flex');
+    layer.innerHTML = '';
+  }
+
+  function openGradeModal() {
+    Sound.tap();
+    const cards = GRADES.map(g => {
+      const sel = g.id === state.grade;
+      return `<button data-pick-grade="${g.id}" class="w-full p-3 rounded-2xl border-2 text-left flex items-center gap-3 transition" style="background:${sel ? g.soft : '#FFF'};border-color:${sel ? g.primary : '#E2EAF2'}">
+        <div class="w-11 h-11 rounded-xl flex items-center justify-center text-xl shrink-0" style="background:${g.primary};color:#FFF">${g.emoji}</div>
+        <div class="flex-1 min-w-0">
+          <div class="font-extrabold text-slate-800 text-sm">${g.title} · ${g.island}</div>
+          <div class="text-xs text-slate-500 truncate">${g.summary}</div>
+        </div>
+        ${sel ? `<span class="text-lg font-black" style="color:${g.primary}">✓</span>` : ''}
+      </button>`;
+    }).join('');
+    showModal(`<div class="w-full max-w-[390px] bg-white rounded-3xl p-4 shadow-2xl space-y-2.5 max-h-[82vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-1">
+        <h3 class="font-extrabold text-base text-slate-800">切换小学年级（1–6年级）</h3>
+        <button id="closeModalBtn" class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 font-bold">✕</button>
+      </div>
+      ${cards}
+    </div>`);
+    document.getElementById('closeModalBtn').onclick = closeModal;
+    document.querySelectorAll('[data-pick-grade]').forEach(btn => {
+      btn.onclick = () => {
+        Sound.tap();
+        state.grade = Number(btn.dataset.pickGrade);
+        saveState();
+        closeModal();
+        render();
+      };
+    });
+  }
+
+  function openHeartModal() {
+    Sound.tap();
+    showModal(`<div class="w-full max-w-[370px] bg-white rounded-3xl p-5 shadow-2xl text-center space-y-3">
+      <div class="text-3xl tracking-wider">${'❤️'.repeat(state.hearts)}${'🤍'.repeat(5 - state.hearts)}</div>
+      <div class="font-extrabold text-lg text-slate-800">${state.hearts >= 5 ? '红心体力满满！' : '恢复红心体力'}</div>
+      <div class="text-xs text-slate-500 leading-relaxed">每天自动回满 5 颗红心，也可以用星星币恢复，或在「错题消除营」答对错题免费回血！</div>
+      ${state.hearts < 5 ? `
+        <button id="buyHeartsBtn" class="chunky-btn w-full py-3 rounded-2xl font-extrabold text-white text-sm" style="background:${state.coins >= 20 ? '#FF4B4B' : '#CBD5E1'};box-shadow:0 4px 0 ${state.coins >= 20 ? '#D63636' : '#94A3B8'}" ${state.coins < 20 ? 'disabled' : ''}>用 20 星星币回满红心</button>
+        ${state.wrongQuestions.length ? `<button id="goMistakeBtn" class="chunky-btn w-full py-3 rounded-2xl font-extrabold text-white text-sm bg-[#1CB0F6]" style="box-shadow:0 4px 0 #1289C8">去错题营免费回血 (${state.wrongQuestions.length}题)</button>` : ''}
+      ` : `<button id="okHeartBtn" class="chunky-btn w-full py-3 rounded-2xl font-extrabold text-white text-sm bg-[#58CC02]" style="box-shadow:0 4px 0 #46A302">我知道了</button>`}
+    </div>`);
+    const buyBtn = document.getElementById('buyHeartsBtn');
+    if (buyBtn) buyBtn.onclick = () => { if (state.coins >= 20) { state.coins -= 20; state.hearts = 5; Sound.coin(); saveState(); closeModal(); render(); } };
+    const mBtn = document.getElementById('goMistakeBtn');
+    if (mBtn) mBtn.onclick = () => { closeModal(); startQuiz('mistake'); };
+    const okBtn = document.getElementById('okHeartBtn');
+    if (okBtn) okBtn.onclick = closeModal;
+  }
+
+  function openStageModal(stage) {
+    Sound.tap();
+    const g = getGradeObj(stage.grade);
+    const stars = state.stageStars[stage.id] || 0;
+    showModal(`<div class="w-full max-w-[370px] bg-white rounded-3xl p-5 shadow-2xl text-center space-y-3">
+      <div class="w-16 h-16 mx-auto rounded-full flex items-center justify-center text-3xl" style="background:${g.soft}">${stage.boss ? '👑' : '⭐'}</div>
+      <div>
+        <div class="font-extrabold text-lg text-slate-800">${stage.unitTitle}</div>
+        <div class="text-xs font-bold text-slate-500 mt-0.5">${stage.title} · 共 ${stage.count} 题</div>
+      </div>
+      <div class="flex justify-center gap-2 text-xs font-bold">
+        <span class="px-3 py-1 rounded-full bg-amber-50 text-amber-700">⭐ +${stage.coins} 星星币</span>
+        <span class="px-3 py-1 rounded-full bg-violet-50 text-violet-700">✨ +${stage.xp} XP</span>
+      </div>
+      <div class="text-2xl tracking-widest">${'★'.repeat(stars)}<span class="text-slate-300">${'★'.repeat(3 - stars)}</span></div>
+      <button id="playStageBtn" class="chunky-btn w-full py-3.5 rounded-2xl font-extrabold text-white text-base" style="background:${g.primary};box-shadow:0 5px 0 ${g.deep}">${stars > 0 ? '再次挑战刷新星级' : '立即开始闯关'}</button>
+    </div>`);
+    document.getElementById('playStageBtn').onclick = () => { closeModal(); startQuiz('stage', stage); };
+  }
+
+  // =========================================================
+  // 8. SCREEN RENDERERS
+  // =========================================================
+  function renderOnboarding() {
+    const cards = GRADES.map(g => {
+      const sel = g.id === state.grade;
+      return `<button data-ob-grade="${g.id}" class="p-3 rounded-2xl border-2 text-left transition" style="background:${sel ? g.primary : '#FFF'};border-color:${sel ? g.deep : '#E2EAF2'};color:${sel ? '#FFF' : '#1E293B'}">
+        <div class="flex items-center justify-between"><span class="text-lg">${g.emoji}</span>${sel ? '<span class="font-black">✓</span>' : ''}</div>
+        <div class="font-extrabold text-base mt-1">${g.title}</div>
+        <div class="text-[11px] mt-0.5 leading-snug ${sel ? 'text-white/90' : 'text-slate-500'}">${g.summary}</div>
+      </button>`;
+    }).join('');
+    const cur = getGradeObj();
+    return `<div class="flex-1 overflow-y-auto px-5 py-4 space-y-4 bg-gradient-to-b from-[#EAF8FF] to-[#FFFDF5]">
+      <div class="flex flex-col items-center text-center">
+        ${renderFoxSVG({ size: 116, mood: 'cheering' })}
+        <h1 class="text-2xl font-black text-slate-800 mt-1">欢迎来到「数趣岛」</h1>
+        <p class="text-xs font-semibold text-slate-500 mt-1">对接小学 1–6 年级新课标 · 和小狐狸算算一起闯关升级！</p>
+      </div>
+      <div>
+        <label class="text-xs font-bold text-slate-500">探险家昵称</label>
+        <input id="obNameInput" value="${state.nickname === '小小数学家' ? '' : state.nickname}" placeholder="例如：乐乐、朵朵（可不填）" class="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-white border-2 border-slate-200 text-sm font-bold outline-none focus:border-sky-400"/>
+      </div>
+      <div>
+        <div class="text-xs font-bold text-slate-500 mb-2">选择小学年级（随时可一键切换）</div>
+        <div class="grid grid-cols-2 gap-2.5">${cards}</div>
+      </div>
+      <button id="obStartBtn" class="chunky-btn w-full py-3.5 rounded-2xl font-extrabold text-white text-base" style="background:${cur.primary};box-shadow:0 5px 0 ${cur.deep}">开启${cur.title}数学大冒险 →</button>
+    </div>`;
+  }
+
+  function renderMapTab() {
+    const g = getGradeObj();
+    const todayCnt = state.dailyLog[todayKey()] || 0;
+    const goalPct = Math.min(100, Math.round((todayCnt / Math.max(1, state.dailyGoal)) * 100));
+    const nextStage = nextStageForGrade(g.id);
+
+    const unitsHTML = g.units.map(unit => {
+      const cleared = unit.stages.filter(s => (state.stageStars[s.id] || 0) > 0).length;
+      const nodesHTML = unit.stages.map((st, idx) => {
+        const unlocked = isStageUnlocked(st);
+        const stars = state.stageStars[st.id] || 0;
+        const isCur = st.id === nextStage.id;
+        const sign = unit.order % 2 === 1 ? 1 : -1;
+        const xOff = idx === 0 ? -44 * sign : (idx === 1 ? 44 * sign : 0);
+        const bg = !unlocked ? '#D9E2EC' : (stars > 0 ? '#FFC800' : (st.boss ? '#FF4B4B' : g.primary));
+        const sh = !unlocked ? '#B8C5D4' : (stars > 0 ? '#D99E00' : (st.boss ? '#D63636' : g.deep));
+        const icon = !unlocked ? '🔒' : (st.boss ? '👑' : (stars > 0 ? '✓' : (st.tier === 1 ? '★' : '⚡')));
+
+        return `<div class="flex flex-col items-center relative" style="transform:translateX(${xOff}px)">
+          ${isCur ? `<div class="mb-1.5 px-2.5 py-0.5 rounded-full bg-white text-xs font-extrabold shadow-sm border" style="color:${g.deep};border-color:${g.primary}">点我闯关!</div>` : ''}
+          <div class="relative flex items-center justify-center">
+            ${isCur ? `<div class="pulse-ring absolute w-20 h-20 rounded-full border-4" style="border-color:${g.primary}"></div>` : ''}
+            <button data-stage-id="${st.id}" ${!unlocked ? 'disabled' : ''} class="chunky-btn w-16 h-16 rounded-full flex items-center justify-center text-2xl font-black text-white border-[3px] border-white/40" style="background:${bg};box-shadow:0 6px 0 ${sh};opacity:${unlocked ? 1 : 0.85}">${icon}</button>
+          </div>
+          <div class="mt-2 text-xs tracking-wider">${'<span class="text-amber-400">★</span>'.repeat(stars)}${'<span class="text-slate-300">★</span>'.repeat(3 - stars)}</div>
+          <div class="text-xs font-extrabold ${unlocked ? 'text-slate-700' : 'text-slate-400'}">${st.title}</div>
+        </div>`;
+      }).join('<div class="flex flex-col items-center gap-1 my-1"><span class="w-1.5 h-1.5 rounded-full bg-slate-300"></span><span class="w-1.5 h-1.5 rounded-full bg-slate-300"></span></div>');
+
+      return `<div class="space-y-4">
+        <div class="p-3.5 rounded-2xl text-white flex items-center gap-3 shadow-md" style="background:linear-gradient(135deg,${g.primary},${g.deep})">
+          <div class="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center text-xl shrink-0">${unit.emoji}</div>
+          <div class="flex-1 min-w-0">
+            <div class="font-extrabold text-sm truncate">第 ${unit.order} 单元 · ${unit.title}</div>
+            <div class="text-[11px] text-white/90 truncate">${unit.sub}</div>
+          </div>
+          <span class="px-2.5 py-1 rounded-full bg-black/15 text-xs font-extrabold">${cleared}/3</span>
+        </div>
+        <div class="flex flex-col items-center py-1">${nodesHTML}</div>
+      </div>`;
+    }).join('');
+
+    return `
+      <!-- HUD -->
+      <div class="bg-white/95 border-b border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-1.5 shrink-0">
+        <button id="gradeSwitchBtn" class="px-3 py-1.5 rounded-full text-white text-xs font-extrabold flex items-center gap-1 shadow-sm" style="background:${g.primary}">
+          <span>${g.emoji}</span><span>${g.title}</span><span class="text-[10px]">▼</span>
+        </button>
+        <div class="flex items-center gap-1.5 text-xs font-extrabold">
+          <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">🔥 ${state.streak}</span>
+          <button id="heartsHudBtn" class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">❤️ ${state.hearts}</button>
+          <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">⭐ ${state.coins}</span>
+        </div>
+      </div>
+      <!-- Scrollable Island -->
+      <div class="flex-1 overflow-y-auto px-4 py-3.5 space-y-5 no-scrollbar" style="background:linear-gradient(180deg,${g.soft} 0%,#F5F8FC 260px)">
+        <!-- Daily Banner -->
+        <div class="bg-white rounded-3xl p-3.5 border border-slate-200/90 shadow-sm space-y-3">
+          <div class="flex items-center gap-3">
+            ${renderFoxSVG({ size: 62, mood: todayCnt >= state.dailyGoal ? 'cheering' : 'happy', float: false })}
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-extrabold text-base text-slate-800 truncate">${g.island}</span>
+                <span class="text-[11px] font-extrabold px-2 py-0.5 rounded-full ${todayCnt >= state.dailyGoal ? 'bg-lime-100 text-lime-700' : 'bg-orange-100 text-orange-700'}">${todayCnt >= state.dailyGoal ? '今日达标!' : `今日 ${todayCnt}/${state.dailyGoal}`}</span>
+              </div>
+              <div class="text-[11px] text-slate-500 mt-0.5">${g.summary}</div>
+              <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden mt-2">
+                <div class="h-full rounded-full transition-all" style="width:${Math.max(8, goalPct)}%;background:linear-gradient(90deg,${g.primary},#FFC800)"></div>
+              </div>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <button id="continueStageBtn" class="chunky-btn py-2.5 rounded-xl font-extrabold text-white text-sm" style="background:${g.primary};box-shadow:0 4px 0 ${g.deep}">▶ 继续闯关</button>
+            <button id="quickSpeedBtn" class="chunky-btn py-2.5 rounded-xl font-extrabold text-white text-sm bg-[#FF8A2B]" style="box-shadow:0 4px 0 #DC6B0E">⚡ 60秒口算</button>
+          </div>
+        </div>
+        ${unitsHTML}
+      </div>`;
+  }
+
+  function renderPracticeTab() {
+    const g = getGradeObj();
+    const unitCards = g.units.map(u => `
+      <button data-practice-unit="${u.topic}" class="bg-white rounded-2xl p-3.5 border border-slate-200 text-left space-y-2 shadow-sm hover:border-sky-300 transition">
+        <div class="flex items-center justify-between">
+          <div class="w-9 h-9 rounded-full flex items-center justify-center text-lg" style="background:${g.soft}">${u.emoji}</div>
+          <span class="text-lg" style="color:${g.primary}">▶</span>
+        </div>
+        <div class="font-extrabold text-sm text-slate-800 leading-snug">${u.title}</div>
+        <div class="text-[11px] text-slate-500">${u.sub}</div>
+      </button>`).join('');
+
+    const wrongs = state.wrongQuestions;
+    const wrongPreview = wrongs.slice(0, 3).map(r => `
+      <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 text-xs space-y-1">
+        <div class="flex items-center gap-1.5">
+          <span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-600 font-bold text-[10px]">${r.q.badge}</span>
+          <span class="font-bold text-slate-700 truncate">${r.q.expr || r.q.prompt}</span>
+        </div>
+        <div class="text-slate-500">正确答案：<b class="text-emerald-600">${r.q.ans}</b> · ${r.q.exp}</div>
+      </div>`).join('');
+
+    return `<div class="flex-1 overflow-y-auto px-4 py-4 space-y-4 no-scrollbar">
+      <h2 class="text-xl font-black text-slate-800">极速口算 & 错题营</h2>
+      <!-- 60s Speed Card -->
+      <div class="rounded-3xl p-4 text-white space-y-3 shadow-md" style="background:linear-gradient(135deg,#FF9F1C,#FF6B00)">
+        <div class="flex items-center gap-3">
+          <div class="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center text-2xl">⚡</div>
+          <div>
+            <div class="font-black text-lg">60 秒闪电口算挑战</div>
+            <div class="text-xs text-white/90">${g.title} · 历史最高 <b>${state.bestSpeedScore}</b> 题</div>
+          </div>
+        </div>
+        <button id="startSpeedBtn" class="chunky-btn w-full py-3 rounded-2xl bg-white text-[#C2570A] font-extrabold text-sm" style="box-shadow:0 4px 0 #C2570A">🔥 立刻开冲！不扣红心</button>
+      </div>
+      <!-- Mistake Camp -->
+      <div class="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="font-extrabold text-base text-slate-800">🛡️ 智能错题消除营</div>
+            <div class="text-[11px] text-slate-500">每消灭 1 道错题恢复 1 颗红心 + 8 星星币</div>
+          </div>
+          <span class="px-2.5 py-1 rounded-full text-xs font-extrabold ${wrongs.length ? 'bg-rose-100 text-rose-600' : 'bg-lime-100 text-lime-700'}">${wrongs.length} 题</span>
+        </div>
+        ${wrongs.length ? `
+          <button id="startMistakeBtn" class="chunky-btn w-full py-2.5 rounded-xl bg-[#1CB0F6] text-white font-extrabold text-sm" style="box-shadow:0 4px 0 #1289C8">✨ 开始消灭错题</button>
+          <div class="space-y-2">${wrongPreview}</div>
+        ` : `<div class="p-3 rounded-xl bg-lime-50 text-xs font-semibold text-lime-800">✨ 目前没有错题！答错的题目会自动收录到这里帮你强化复习。</div>`}
+      </div>
+      <!-- Unit Free Practice -->
+      <div class="space-y-2.5">
+        <div class="font-extrabold text-base text-slate-800">${g.title} · 知识点自由专项</div>
+        <div class="grid grid-cols-2 gap-2.5">${unitCards}</div>
+      </div>
+    </div>`;
+  }
+
+  function renderPetTab() {
+    const st = getPetStage();
+    const next = PET_STAGES[st.id + 1];
+    const prog = next ? Math.min(100, Math.round(((state.xp - st.xp) / (next.xp - st.xp)) * 100)) : 100;
+
+    const milestones = PET_STAGES.map(s => {
+      const ok = state.xp >= s.xp;
+      return `<div class="flex flex-col items-center gap-1 flex-1">
+        <div class="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-black ${ok ? 'bg-[#8E5BFF] text-white' : 'bg-slate-200 text-slate-400'}">${s.id + 1}</div>
+        <div class="text-[10px] font-bold text-center ${ok ? 'text-slate-700' : 'text-slate-400'} leading-tight">${s.title}</div>
+      </div>`;
+    }).join('');
+
+    const shopCards = ACCESSORIES.map(item => {
+      const owned = state.ownedAcc.includes(item.id);
+      const equipped = (item.slot === 'head' ? state.headAcc : state.neckAcc) === item.id;
+      return `<button data-acc-id="${item.id}" class="bg-white rounded-2xl p-3 border-2 flex flex-col items-center gap-2 transition" style="border-color:${equipped ? '#8E5BFF' : '#E2EAF2'}">
+        <div class="w-12 h-12 rounded-full flex items-center justify-center text-2xl ${equipped ? 'bg-violet-100' : 'bg-slate-100'}">${item.emoji}</div>
+        <div class="font-extrabold text-xs text-slate-800">${item.title}</div>
+        <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${equipped ? 'bg-[#8E5BFF] text-white' : (owned ? 'bg-lime-100 text-lime-700' : 'bg-amber-100 text-amber-800')}">${equipped ? '已佩戴' : (owned ? '点击佩戴' : `⭐ ${item.price}`)}</span>
+      </button>`;
+    }).join('');
+
+    return `<div class="flex-1 overflow-y-auto px-4 py-4 space-y-4 no-scrollbar">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-black text-slate-800">伙伴小屋</h2>
+        <span class="px-3 py-1 rounded-full bg-white border border-slate-200 text-xs font-extrabold text-amber-600">⭐ ${state.coins}</span>
+      </div>
+      <!-- Habitat -->
+      <div class="rounded-3xl p-4 border-2 border-white shadow-sm flex flex-col items-center gap-2" style="background:linear-gradient(180deg,#D8F3FF,#E7FBE5)">
+        <div class="px-3.5 py-2 rounded-2xl bg-white/95 text-xs font-bold text-slate-700 text-center shadow-sm">${petSpeech || st.motto}</div>
+        <button id="petFoxBtn" class="focus:outline-none">${renderFoxSVG({ size: 152, mood: petMoodVisual })}</button>
+        <div class="w-full flex items-center justify-between text-xs font-extrabold text-slate-700 pt-1">
+          <span>✨ 算算 · ${st.title}</span>
+          <span class="px-2.5 py-1 rounded-full bg-white/85">❤️ 心情 ${state.petMood}%</span>
+        </div>
+      </div>
+      <!-- Evolution -->
+      <div class="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3">
+        <div class="flex items-center justify-between text-xs font-extrabold">
+          <span class="text-slate-800 text-sm">成长进化路线</span>
+          <span class="text-[#6A38D9]">${next ? `距「${next.title}」差 ${Math.max(0, next.xp - state.xp)} XP` : '已达最高形态！'}</span>
+        </div>
+        <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+          <div class="h-full rounded-full" style="width:${Math.max(8, prog)}%;background:linear-gradient(90deg,#8E5BFF,#1CB0F6)"></div>
+        </div>
+        <div class="flex gap-1">${milestones}</div>
+      </div>
+      <!-- Berries -->
+      <div class="grid grid-cols-2 gap-2.5">
+        <button id="feedBerryBtn" class="chunky-btn py-2.5 rounded-2xl text-white font-extrabold text-xs" style="background:${state.berries > 0 ? '#58CC02' : '#CBD5E1'};box-shadow:0 4px 0 ${state.berries > 0 ? '#46A302' : '#94A3B8'}">
+          <div>🫐 喂能量果 (${state.berries})</div>
+          <div class="text-[10px] opacity-90">+15 XP · +15 心情</div>
+        </button>
+        <button id="buyBerryBtn" class="chunky-btn py-2.5 rounded-2xl text-white font-extrabold text-xs bg-[#FF8A2B]" style="box-shadow:0 4px 0 #DC6B0E">
+          <div>🛍️ 买能量果</div>
+          <div class="text-[10px] opacity-90">15 星星币</div>
+        </button>
+      </div>
+      <!-- Shop -->
+      <div class="space-y-2.5">
+        <div class="font-extrabold text-base text-slate-800">小狐狸装扮屋</div>
+        <div class="grid grid-cols-2 gap-2.5">${shopCards}</div>
+      </div>
+    </div>`;
+  }
+
+  function renderProfileTab() {
+    const acc = state.totalAnswered ? Math.round((state.totalCorrect / state.totalAnswered) * 100) : 100;
+    const totalStars = Object.values(state.stageStars).reduce((a, b) => a + b, 0);
+    const bossCleared = Object.keys(state.stageStars).filter(k => k.endsWith('_s3')).length;
+
+    // 7-day bars
+    const wdNames = ['日', '一', '二', '三', '四', '五', '六'];
+    const days = [];
+    for (let o = 6; o >= 0; o--) {
+      const d = new Date(); d.setDate(d.getDate() - o);
+      const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      days.push({ label: o === 0 ? '今' : wdNames[d.getDay()], count: state.dailyLog[k] || 0, isToday: o === 0 });
+    }
+    const maxD = Math.max(state.dailyGoal, ...days.map(d => d.count));
+    const barsHTML = days.map(d => {
+      const h = Math.max(10, Math.round((d.count / maxD) * 76));
+      const bg = d.count >= state.dailyGoal ? '#58CC02' : (d.isToday ? '#1CB0F6' : '#CBD5E1');
+      return `<div class="flex-1 flex flex-col items-center justify-end gap-1">
+        <span class="text-[10px] font-bold text-slate-600">${d.count}</span>
+        <div class="w-6 rounded-t-lg transition-all" style="height:${h}px;background:${bg}"></div>
+        <span class="text-[11px] font-bold ${d.isToday ? 'text-sky-600' : 'text-slate-400'}">${d.label}</span>
+      </div>`;
+    }).join('');
+
+    const gradeBars = GRADES.map(g => {
+      const stages = getAllStages(g.id);
+      const cl = stages.filter(s => (state.stageStars[s.id] || 0) > 0).length;
+      const st = stages.reduce((a, s) => a + (state.stageStars[s.id] || 0), 0);
+      const pct = Math.round((st / (stages.length * 3)) * 100);
+      return `<div class="space-y-1">
+        <div class="flex justify-between text-xs font-bold"><span class="text-slate-700">${g.title} · ${g.island}</span><span class="text-slate-400">${cl}/12关 · ${st}★</span></div>
+        <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full rounded-full" style="width:${pct}%;background:${g.primary}"></div></div>
+      </div>`;
+    }).join('');
+
+    const badges = [
+      { title: '登岛起航', icon: '🚩', ok: Object.keys(state.stageStars).length > 0, p: `${Math.min(1, Object.keys(state.stageStars).length)}/1` },
+      { title: '十连神算', icon: '🔥', ok: state.bestCombo >= 10, p: `${Math.min(10, state.bestCombo)}/10` },
+      { title: '算术小星', icon: '⭐', ok: state.totalCorrect >= 50, p: `${Math.min(50, state.totalCorrect)}/50` },
+      { title: '口算闪电', icon: '⚡', ok: state.bestSpeedScore >= 15, p: `${Math.min(15, state.bestSpeedScore)}/15` },
+      { title: '错题克星', icon: '🛡️', ok: state.mistakesCleared >= 5, p: `${Math.min(5, state.mistakesCleared)}/5` },
+      { title: 'Boss征服', icon: '🏆', ok: bossCleared >= 3, p: `${Math.min(3, bossCleared)}/3` },
+      { title: '摘星旅人', icon: '✨', ok: totalStars >= 30, p: `${Math.min(30, totalStars)}/30` },
+      { title: '潮流小狐', icon: '🎩', ok: state.ownedAcc.length >= 3, p: `${Math.min(3, state.ownedAcc.length)}/3` },
+      { title: '跨级探险', icon: '🌍', ok: Object.keys(state.gradeCorrect).length >= 3, p: `${Math.min(3, Object.keys(state.gradeCorrect).length)}/3` }
+    ];
+    const badgeGrid = badges.map(b => `
+      <div class="p-2.5 rounded-2xl bg-white border text-center flex flex-col items-center gap-1 ${b.ok ? 'border-amber-300' : 'border-slate-200 opacity-65'}">
+        <div class="w-10 h-10 rounded-full flex items-center justify-center text-xl ${b.ok ? 'bg-amber-50' : 'bg-slate-100 grayscale'}">${b.icon}</div>
+        <div class="text-[11px] font-extrabold text-slate-700">${b.title}</div>
+        <div class="text-[10px] font-bold ${b.ok ? 'text-lime-600' : 'text-slate-400'}">${b.ok ? '已达成' : b.p}</div>
+      </div>`).join('');
+
+    return `<div class="flex-1 overflow-y-auto px-4 py-4 space-y-4 no-scrollbar">
+      <h2 class="text-xl font-black text-slate-800">成长档案</h2>
+      <div class="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3">
+        <div class="flex items-center gap-3">
+          ${renderFoxSVG({ size: 68, float: false })}
+          <div>
+            <div class="font-black text-lg text-slate-800">${state.nickname}</div>
+            <span class="inline-block mt-0.5 px-2.5 py-0.5 rounded-full bg-violet-100 text-violet-700 text-xs font-extrabold">${getGradeObj().title} · ${getPetStage().title}</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-4 gap-2 text-center">
+          <div class="p-2 rounded-xl bg-slate-50"><div class="font-black text-base text-[#58CC02]">${state.totalCorrect}</div><div class="text-[10px] font-bold text-slate-400">累计答对</div></div>
+          <div class="p-2 rounded-xl bg-slate-50"><div class="font-black text-base text-[#1CB0F6]">${acc}%</div><div class="text-[10px] font-bold text-slate-400">正确率</div></div>
+          <div class="p-2 rounded-xl bg-slate-50"><div class="font-black text-base text-amber-500">${totalStars}</div><div class="text-[10px] font-bold text-slate-400">累计金星</div></div>
+          <div class="p-2 rounded-xl bg-slate-50"><div class="font-black text-base text-[#FF8A2B]">${state.streak}天</div><div class="text-[10px] font-bold text-slate-400">连续打卡</div></div>
+        </div>
+      </div>
+      <div class="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3">
+        <div class="flex justify-between items-center"><span class="font-extrabold text-sm text-slate-800">近 7 天答题记录</span><span class="text-xs font-bold text-slate-400">目标 ${state.dailyGoal} 题/天</span></div>
+        <div class="flex items-end h-28 pt-2">${barsHTML}</div>
+      </div>
+      <div class="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-2.5">
+        <div class="font-extrabold text-sm text-slate-800">1–6 年级闯关进度</div>
+        ${gradeBars}
+      </div>
+      <div class="space-y-2">
+        <div class="font-extrabold text-sm text-slate-800">荣誉勋章墙 (${badges.filter(b => b.ok).length}/${badges.length})</div>
+        <div class="grid grid-cols-3 gap-2">${badgeGrid}</div>
+      </div>
+      <div class="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3 text-sm font-bold text-slate-700">
+        <div class="flex items-center justify-between">
+          <span>🔊 合成音效反馈</span>
+          <button id="toggleSoundBtn" class="px-3 py-1 rounded-full text-xs font-extrabold ${state.soundEnabled ? 'bg-lime-100 text-lime-700' : 'bg-slate-100 text-slate-400'}">${state.soundEnabled ? '已开启' : '已静音'}</button>
+        </div>
+        <div class="flex items-center justify-between">
+          <span>🎯 每日打卡目标</span>
+          <div class="flex items-center gap-2">
+            <button id="goalMinusBtn" class="w-7 h-7 rounded-full bg-slate-100 font-black">-</button>
+            <span class="text-xs w-10 text-center">${state.dailyGoal}题</span>
+            <button id="goalPlusBtn" class="w-7 h-7 rounded-full bg-slate-100 font-black">+</button>
+          </div>
+        </div>
+        <button id="resetAllBtn" class="text-xs font-extrabold text-rose-500 pt-1">↺ 重置全部演示数据</button>
+      </div>
+    </div>`;
+  }
+
+  function renderQuizOverlay() {
+    const qz = activeQuiz;
+    if (qz.summary) {
+      const s = qz.summary;
+      const tot = qz.type === 'speed' ? Math.max(1, qz.answered) : qz.questions.length;
+      const acc = Math.round((qz.correct / tot) * 100);
+      return `<div class="flex-1 overflow-y-auto px-5 py-6 flex flex-col items-center text-center space-y-4 bg-[#F5F8FC]">
+        ${renderFoxSVG({ size: 136, mood: s.outOfHearts ? 'oops' : 'cheering' })}
+        <h2 class="text-2xl font-black text-slate-800">${s.outOfHearts ? '红心用完啦，休息一下！' : (s.stars === 3 ? '三星完美通关！' : '闯关完成！')}</h2>
+        ${s.newRec ? `<div class="px-3 py-1 rounded-full bg-[#FF8A2B] text-white text-xs font-extrabold">🔥 刷新 60 秒口算最高纪录！</div>` : ''}
+        <div class="text-4xl tracking-widest">${'<span class="text-amber-400">★</span>'.repeat(s.stars)}${'<span class="text-slate-300">★</span>'.repeat(3 - s.stars)}</div>
+        <div class="grid grid-cols-3 gap-2.5 w-full">
+          <div class="p-3 rounded-2xl bg-white border border-slate-200"><div class="font-black text-lg text-[#58CC02]">${qz.correct}/${tot}</div><div class="text-[11px] font-bold text-slate-400">答对题数</div></div>
+          <div class="p-3 rounded-2xl bg-white border border-slate-200"><div class="font-black text-lg text-[#1CB0F6]">${acc}%</div><div class="text-[11px] font-bold text-slate-400">正确率</div></div>
+          <div class="p-3 rounded-2xl bg-white border border-slate-200"><div class="font-black text-lg text-[#FF8A2B]">${qz.maxCombo}</div><div class="text-[11px] font-bold text-slate-400">最高连击</div></div>
+        </div>
+        ${!s.outOfHearts ? `<div class="w-full p-3.5 rounded-2xl bg-white border border-slate-200 flex justify-center gap-4 text-xs font-extrabold">
+          <span class="text-amber-600">⭐ +${s.coins} 星星币</span>
+          <span class="text-violet-600">✨ +${s.xp} XP</span>
+          ${s.berry ? `<span class="text-lime-600">🫐 +1 能量果</span>` : ''}
+        </div>` : ''}
+        <button id="doneQuizBtn" class="chunky-btn w-full py-3.5 rounded-2xl font-extrabold text-white text-base bg-[#58CC02]" style="box-shadow:0 5px 0 #46A302">返回数趣岛</button>
+      </div>`;
+    }
+
+    const q = qz.questions[qz.idx];
+    const g = getGradeObj(q.grade);
+    const pct = qz.type === 'speed' ? (qz.secLeft / 60) * 100 : ((qz.idx + (qz.feedback === 'answering' ? 0 : 1)) / qz.questions.length) * 100;
+
+    let inputHTML = '';
+    if (q.mode === 'mc') {
+      const letters = ['A', 'B', 'C', 'D'];
+      inputHTML = `<div class="grid grid-cols-2 gap-2.5">${q.options.map((opt, i) => {
+        const sel = qz.selected === opt, isCorr = matchAnswer(opt, q.ans);
+        let cls = 'bg-white border-slate-200';
+        if (qz.feedback === 'answering' && sel) cls = 'bg-sky-50 border-[#1CB0F6]';
+        if (qz.feedback === 'correct' && isCorr) cls = 'bg-lime-100 border-[#58CC02]';
+        if (qz.feedback === 'wrong') {
+          if (isCorr) cls = 'bg-lime-100 border-[#58CC02]';
+          else if (sel) cls = 'bg-rose-100 border-[#FF4B4B]';
+        }
+        return `<button data-opt="${opt}" ${qz.feedback !== 'answering' ? 'disabled' : ''} class="p-3.5 rounded-2xl border-2 flex items-center gap-2 text-left transition ${cls}">
+          <span class="w-6 h-6 rounded-full text-xs font-extrabold flex items-center justify-center shrink-0 ${sel ? 'bg-[#1CB0F6] text-white' : 'bg-slate-100 text-slate-500'}">${letters[i]}</span>
+          <span class="font-extrabold text-base text-slate-800">${opt}</span>
+        </button>`;
+      }).join('')}</div>`;
+    } else if (q.mode === 'cmp') {
+      inputHTML = `<div class="grid grid-cols-3 gap-3">${q.options.map(sym => {
+        const sel = qz.selected === sym;
+        return `<button data-opt="${sym}" ${qz.feedback !== 'answering' ? 'disabled' : ''} class="chunky-btn py-4 rounded-2xl text-3xl font-black border-2" style="background:${sel ? '#1CB0F6' : '#FFF'};color:${sel ? '#FFF' : '#1E293B'};border-color:${sel ? '#1289C8' : '#E2EAF2'};box-shadow:0 4px 0 ${sel ? '#1289C8' : '#CBD5E1'}">${sym}</button>`;
+      }).join('')}</div>`;
+    } else {
+      const leftKey = q.allowDecimal ? '.' : 'CLR';
+      const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', leftKey, '0', 'DEL'];
+      const boxCls = qz.feedback === 'correct' ? 'bg-lime-100 border-[#58CC02] text-[#46A302]' : (qz.feedback === 'wrong' ? 'bg-rose-100 border-[#FF4B4B] text-[#D63636]' : 'bg-white border-sky-400 text-slate-800');
+      inputHTML = `<div class="space-y-2.5">
+        <div class="px-4 py-3 rounded-2xl border-2 flex items-center justify-between ${boxCls}">
+          <span class="text-xs font-bold text-slate-400">我的答案</span>
+          <span class="font-black ${qz.input ? 'text-2xl' : 'text-sm text-slate-400'}">${qz.input || '点击下方数字键输入'}</span>
+        </div>
+        <div class="grid grid-cols-3 gap-2">${keys.map(k => `
+          <button data-key="${k}" ${qz.feedback !== 'answering' ? 'disabled' : ''} class="chunky-btn h-11 rounded-xl font-black ${k === 'DEL' || k === 'CLR' ? 'bg-slate-100 text-slate-500 text-sm' : 'bg-white text-slate-800 text-xl'}" style="box-shadow:0 3px 0 #CBD5E1">${k === 'DEL' ? '⌫' : (k === 'CLR' ? '清空' : k)}</button>
+        `).join('')}</div>
+      </div>`;
+    }
+
+    const canSubmit = qz.feedback === 'answering' && (q.mode === 'num' ? qz.input.length > 0 : qz.selected !== null);
+    let bottomHTML = '';
+    if (qz.feedback === 'answering') {
+      bottomHTML = `<button id="submitAnsBtn" ${!canSubmit ? 'disabled' : ''} class="chunky-btn w-full py-3.5 rounded-2xl font-extrabold text-white text-base" style="background:${canSubmit ? '#58CC02' : '#CBD5E1'};box-shadow:0 5px 0 ${canSubmit ? '#46A302' : '#94A3B8'}">${qz.type === 'speed' ? '提交并下一题' : '确认答案'}</button>`;
+    } else if (qz.type !== 'speed') {
+      const ok = qz.feedback === 'correct';
+      bottomHTML = `<div class="p-3.5 rounded-2xl space-y-2 ${ok ? 'bg-lime-100' : 'bg-rose-100'}">
+        <div class="font-extrabold text-sm ${ok ? 'text-[#46A302]' : 'text-[#D63636]'}">${ok ? (qz.combo >= 3 ? `🎉 太棒啦！${qz.combo} 连击！` : '✅ 答对啦！真厉害！') : `💡 差一点点，正确答案是：${q.ans}`}</div>
+        <div class="text-xs font-semibold text-slate-700">${q.exp}</div>
+        <button id="nextQBtn" class="chunky-btn w-full py-3 rounded-xl font-extrabold text-white text-sm" style="background:${ok ? '#58CC02' : '#FF4B4B'};box-shadow:0 4px 0 ${ok ? '#46A302' : '#D63636'}">${ok ? '下一题 →' : '记住了，下一题 →'}</button>
+      </div>`;
+    }
+
+    return `
+      <!-- Quiz Top Bar -->
+      <div class="px-4 py-2.5 flex items-center gap-3 bg-white/90 border-b border-slate-200 shrink-0">
+        <button id="exitQuizBtn" class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 font-bold text-sm">✕</button>
+        <div class="flex-1 h-3 bg-slate-200 rounded-full overflow-hidden">
+          <div class="h-full rounded-full transition-all duration-300" style="width:${Math.max(5, pct)}%;background:${qz.type === 'speed' ? (qz.secLeft <= 10 ? '#FF4B4B' : '#FF8A2B') : '#58CC02'}"></div>
+        </div>
+        ${qz.type === 'speed'
+          ? `<span class="text-xs font-black px-2.5 py-1 rounded-full ${qz.secLeft <= 10 ? 'bg-rose-100 text-rose-600' : 'bg-orange-100 text-orange-600'}">⏱ ${qz.secLeft}s</span>`
+          : (qz.type === 'stage' ? `<span class="text-xs font-black text-rose-500">❤️ ${state.hearts}</span>` : `<span class="text-xs font-bold text-slate-500">${qz.idx + 1}/${qz.questions.length}</span>`)}
+      </div>
+      <!-- Quiz Content -->
+      <div class="flex-1 overflow-y-auto px-4 py-3 space-y-3 no-scrollbar">
+        <div class="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold" style="background:${g.soft};color:${g.deep}">${q.badge}</span>
+              ${qz.combo >= 2 ? `<span class="px-2 py-0.5 rounded-full bg-[#FF8A2B] text-white text-[11px] font-extrabold">🔥 ${qz.combo}连击</span>` : ''}
+            </div>
+            ${qz.type !== 'speed' ? `<button id="hintToggleBtn" class="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 text-[11px] font-extrabold">💡 算算提示</button>` : ''}
+          </div>
+          <div class="font-extrabold text-base text-slate-800 leading-snug">${q.prompt}</div>
+          ${q.expr ? `<div class="py-2.5 px-3 rounded-2xl text-center font-black text-2xl tracking-wide" style="background:${g.soft};color:${g.deep}">${q.expr}</div>` : ''}
+          ${renderVisualAid(q.aid)}
+          ${qz.showHint ? `<div class="p-2.5 rounded-2xl bg-amber-50 border border-amber-200 flex items-center gap-2">
+            ${renderFoxSVG({ size: 42, mood: 'thinking', float: false })}
+            <div class="text-xs font-bold text-amber-900 leading-relaxed">${q.hint}</div>
+          </div>` : ''}
+        </div>
+        ${inputHTML}
+      </div>
+      <div class="px-4 py-3 bg-white border-t border-slate-200 shrink-0">${bottomHTML}</div>`;
+  }
+
+  // =========================================================
+  // 9. MAIN RENDER & EVENT BINDING
+  // =========================================================
+  function render() {
+    const root = document.getElementById('screenRoot');
+    const tabBar = document.getElementById('tabBar');
+
+    if (!state.onboarded) {
+      tabBar.classList.add('hidden');
+      root.innerHTML = renderOnboarding();
+      document.querySelectorAll('[data-ob-grade]').forEach(btn => {
+        btn.onclick = () => { Sound.tap(); state.grade = Number(btn.dataset.obGrade); render(); };
+      });
+      document.getElementById('obStartBtn').onclick = () => {
+        const val = (document.getElementById('obNameInput').value || '').trim();
+        if (val) state.nickname = val;
+        state.onboarded = true;
+        Sound.victory();
+        saveState();
+        render();
+      };
+      return;
+    }
+
+    if (activeQuiz) {
+      tabBar.classList.add('hidden');
+      root.innerHTML = renderQuizOverlay();
+      bindQuizEvents();
+      return;
+    }
+
+    tabBar.classList.remove('hidden');
+    if (activeTab === 'map') root.innerHTML = renderMapTab();
+    else if (activeTab === 'practice') root.innerHTML = renderPracticeTab();
+    else if (activeTab === 'pet') root.innerHTML = renderPetTab();
+    else root.innerHTML = renderProfileTab();
+
+    // Render Tab Bar
+    const g = getGradeObj();
+    const tabs = [
+      { id: 'map', label: '闯关', icon: '🗺️' },
+      { id: 'practice', label: '速算', icon: '⚡' },
+      { id: 'pet', label: '伙伴', icon: '🦊' },
+      { id: 'profile', label: '成长', icon: '📊' }
+    ];
+    tabBar.innerHTML = tabs.map(t => {
+      const on = activeTab === t.id;
+      return `<button data-tab="${t.id}" class="flex flex-col items-center gap-0.5 py-0.5 rounded-xl transition ${on ? 'font-extrabold' : 'text-slate-400 font-semibold'}" style="${on ? `color:${g.primary}` : ''}">
+        <span class="text-lg leading-none">${t.icon}</span>
+        <span class="text-[11px]">${t.label}</span>
+      </button>`;
+    }).join('');
+    document.querySelectorAll('[data-tab]').forEach(b => {
+      b.onclick = () => { Sound.tap(); activeTab = b.dataset.tab; render(); };
+    });
+
+    bindTabEvents();
+  }
+
+  function bindTabEvents() {
+    const gs = document.getElementById('gradeSwitchBtn');
+    if (gs) gs.onclick = openGradeModal;
+    const hh = document.getElementById('heartsHudBtn');
+    if (hh) hh.onclick = openHeartModal;
+    const cs = document.getElementById('continueStageBtn');
+    if (cs) cs.onclick = () => startQuiz('stage', nextStageForGrade(state.grade));
+    const qs = document.getElementById('quickSpeedBtn');
+    if (qs) qs.onclick = () => startQuiz('speed');
+    document.querySelectorAll('[data-stage-id]').forEach(btn => {
+      btn.onclick = () => {
+        const st = getAllStages(state.grade).find(s => s.id === btn.dataset.stageId);
+        if (st && isStageUnlocked(st)) openStageModal(st);
+      };
+    });
+
+    // Practice Tab
+    const sp = document.getElementById('startSpeedBtn');
+    if (sp) sp.onclick = () => startQuiz('speed');
+    const ms = document.getElementById('startMistakeBtn');
+    if (ms) ms.onclick = () => startQuiz('mistake');
+    document.querySelectorAll('[data-practice-unit]').forEach(btn => {
+      btn.onclick = () => {
+        const u = getGradeObj().units.find(x => x.topic === btn.dataset.practiceUnit);
+        if (u) startQuiz('unit', u);
+      };
+    });
+
+    // Pet Tab
+    const pf = document.getElementById('petFoxBtn');
+    if (pf) pf.onclick = () => {
+      Sound.pet();
+      petMoodVisual = 'cheering';
+      petSpeech = pick(['摸摸头好开心呀～继续一起闯关吧！', '答对题目就能让我进化成银河数学王哦！', '试试给我戴上巫师帽或小皇冠吧！', '遇到难题就点「算算提示」，我来帮你画图！']);
+      render();
+      setTimeout(() => { petMoodVisual = 'happy'; render(); }, 1100);
+    };
+    const fb = document.getElementById('feedBerryBtn');
+    if (fb) fb.onclick = () => {
+      if (state.berries > 0) {
+        state.berries -= 1; state.xp += 15; state.petMood = Math.min(100, state.petMood + 15);
+        petSpeech = '能量果真香甜！经验 +15，心情满满！'; petMoodVisual = 'cheering';
+        Sound.pet(); saveState(); render();
+        setTimeout(() => { petMoodVisual = 'happy'; render(); }, 1100);
+      } else { Sound.wrong(); petSpeech = '能量果吃光啦，通关或用 15 星星币买一颗吧！'; render(); }
+    };
+    const bb = document.getElementById('buyBerryBtn');
+    if (bb) bb.onclick = () => {
+      if (state.coins >= 15) { state.coins -= 15; state.berries += 1; Sound.coin(); petSpeech = '买到新鲜能量果啦！'; saveState(); render(); }
+      else { Sound.wrong(); petSpeech = '还需要攒够 15 枚星星币才能买哦！'; render(); }
+    };
+    document.querySelectorAll('[data-acc-id]').forEach(btn => {
+      btn.onclick = () => {
+        const item = ACCESSORIES.find(a => a.id === btn.dataset.accId);
+        if (!item) return;
+        if (!state.ownedAcc.includes(item.id)) {
+          if (state.coins < item.price) { Sound.wrong(); petSpeech = `攒够 ${item.price} 星星币就能解锁「${item.title}」！`; render(); return; }
+          state.coins -= item.price; state.ownedAcc.push(item.id);
+        }
+        if (item.slot === 'head') state.headAcc = state.headAcc === item.id ? 'none' : item.id;
+        else state.neckAcc = state.neckAcc === item.id ? 'none' : item.id;
+        Sound.coin(); petSpeech = `哇！「${item.title}」搭配太酷啦！`; petMoodVisual = 'cheering';
+        saveState(); render();
+        setTimeout(() => { petMoodVisual = 'happy'; render(); }, 1000);
+      };
+    });
+
+    // Profile Tab
+    const ts = document.getElementById('toggleSoundBtn');
+    if (ts) ts.onclick = () => { state.soundEnabled = !state.soundEnabled; saveState(); render(); };
+    const gm = document.getElementById('goalMinusBtn');
+    if (gm) gm.onclick = () => { state.dailyGoal = Math.max(5, state.dailyGoal - 5); saveState(); render(); };
+    const gp = document.getElementById('goalPlusBtn');
+    if (gp) gp.onclick = () => { state.dailyGoal = Math.min(50, state.dailyGoal + 5); saveState(); render(); };
+    const rs = document.getElementById('resetAllBtn');
+    if (rs) rs.onclick = () => { if (confirm('确认重置全部演示进度？')) { state = defaultState(); state.onboarded = true; saveState(); render(); } };
+  }
+
+  function bindQuizEvents() {
+    const done = document.getElementById('doneQuizBtn');
+    if (done) { done.onclick = () => { Sound.tap(); activeQuiz = null; render(); }; return; }
+    const exit = document.getElementById('exitQuizBtn');
+    if (exit) exit.onclick = () => { Sound.tap(); if (activeQuiz.timer) clearInterval(activeQuiz.timer); activeQuiz = null; render(); };
+    const hint = document.getElementById('hintToggleBtn');
+    if (hint) hint.onclick = () => { Sound.tap(); activeQuiz.showHint = !activeQuiz.showHint; render(); };
+    document.querySelectorAll('[data-opt]').forEach(btn => {
+      btn.onclick = () => { Sound.tap(); activeQuiz.selected = btn.dataset.opt; render(); };
+    });
+    document.querySelectorAll('[data-key]').forEach(btn => {
+      btn.onclick = () => {
+        const k = btn.dataset.key;
+        Sound.tap();
+        if (k === 'DEL') activeQuiz.input = activeQuiz.input.slice(0, -1);
+        else if (k === 'CLR') activeQuiz.input = '';
+        else if (k === '.') { if (!activeQuiz.input.includes('.')) activeQuiz.input += activeQuiz.input ? '.' : '0.'; }
+        else if (activeQuiz.input.length < 8) activeQuiz.input += k;
+        render();
+      };
+    });
+    const sub = document.getElementById('submitAnsBtn');
+    if (sub) sub.onclick = submitQuizAnswer;
+    const nxt = document.getElementById('nextQBtn');
+    if (nxt) nxt.onclick = () => { Sound.tap(); advanceQuiz(); };
+  }
+
+  // Update status bar clock
+  const now = new Date();
+  document.getElementById('clockLabel').textContent = `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
+  render();
+})();
+</script>
+</body>
+</html>
